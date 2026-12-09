@@ -1,5 +1,7 @@
 package sim
 
+import "math"
+
 // Visual theme palettes (sRGB values 0..1; shader applies toLinear once before lighting).
 var themePalettes = [NumThemes][NumPaletteColors][4]float32{
 	// 0: Jewel Atelier (Midnight Slate + Warm Sapphire + Champagne Gold)
@@ -96,7 +98,11 @@ func (e *Engine) renderSync() {
 
 			hintGlow := float32(0)
 			if e.hintCell == int32(i) {
-				hintGlow = 1.0
+				if e.hintPulseTimer > 0 {
+					hintGlow = 0.55 + 0.45*float32(math.Sin(float64(e.hintPulseTimer)*5.5))
+				} else {
+					hintGlow = 0.55
+				}
 			}
 			e.Scene[off+4] = a.litVis
 			e.Scene[off+5] = a.pulse

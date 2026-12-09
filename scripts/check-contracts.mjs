@@ -167,8 +167,49 @@ if (!Array.isArray(rpConfig.packages?.['.']?.['extra-files'])) {
   errors.push('Release Please guard: release-please-config.json missing extra-files.');
 }
 
+// 8. Client <-> Worker API Route Parity
+const backendTs = readText('src/backend.ts');
+const reporterTs = readText('src/errorReporter.ts');
+const clockTs = readText('src/clock.ts');
+const workerTs = readText('workers/api/src/index.ts');
+const clientApiPaths = new Set();
+for (const src of [backendTs, reporterTs, clockTs]) {
+  for (const m of src.matchAll(/['"`](\/api\/[a-z0-9/-]+)/g)) {
+    clientApiPaths.add(m[1]);
+  }
+}
+for (const route of clientApiPaths) {
+  if (!workerTs.includes(route)) {
+    errors.push(`API parity drift: client calls "${route}" which is not handled in workers/api/src/index.ts.`);
+  }
+}
+
+// 9. Token-Efficiency Guard: large source files (>600 lines) must be documented in docs/REPO_MAP.md
+const repoMap = readText('docs/REPO_MAP.md');
+function walkFiles(dir, exts) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === '.wrangler') continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walkFiles(full, exts));
+    else if (exts.some((ext) => entry.name.endsWith(ext))) out.push(full);
+  }
+  return out;
+}
+for (const rootSub of ['src', 'sim', 'workers/api/src']) {
+  for (const file of walkFiles(path.join(ROOT, rootSub), ['.ts', '.go', '.wgsl'])) {
+    const lines = fs.readFileSync(file, 'utf8').split('\n').length;
+    if (lines > 600) {
+      const base = path.basename(file);
+      if (!repoMap.includes(base)) {
+        errors.push(`Token-efficiency guard: ${path.relative(ROOT, file)} is ${lines} lines (>600) — split it or document it in docs/REPO_MAP.md.`);
+      }
+    }
+  }
+}
+
 if (errors.length > 0) {
   console.error('✗ Contract guard failed:\n' + errors.map((e) => `  - ${e}`).join('\n'));
   process.exit(1);
 }
-console.log('✓ All contracts passed (ABI, WGSL, spoilers, PWA paths, i18n, bounds, release parity).');
+console.log('✓ All contracts passed (ABI, WGSL, spoilers, PWA paths, i18n, bounds, release parity, API routes, file sizes).');

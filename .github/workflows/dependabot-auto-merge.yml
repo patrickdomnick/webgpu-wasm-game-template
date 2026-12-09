@@ -47,7 +47,11 @@ jobs:
           if (decision.allowAutoMerge) {
             execFileSync("gh", ["pr", "merge", String(pr.number), "--repo", repo, "--squash", "--delete-branch", "--match-head-commit", headSha], { stdio: "inherit" });
           } else {
-            const msg = `Held from auto-merge for review (${decision.reason}): ${decision.majorBumps.join(", ")}`;
-            execFileSync("gh", ["pr", "comment", String(pr.number), "--repo", repo, "--body", msg], { stdio: "inherit" });
+            const marker = "<!-- dependabot-major-hold -->";
+            const comments = JSON.parse(execFileSync("gh", ["api", `repos/${repo}/issues/${pr.number}/comments`], { encoding: "utf8" }));
+            if (!comments.some((c) => String(c.body ?? "").includes(marker))) {
+              const msg = `${marker}\n✅ CI passed for \`${headSha.slice(0, 7)}\`. Held from auto-merge for review (${decision.reason}): ${decision.majorBumps.join(", ")}`;
+              execFileSync("gh", ["pr", "comment", String(pr.number), "--repo", repo, "--body", msg], { stdio: "inherit" });
+            }
           }
           ' --input-type=module

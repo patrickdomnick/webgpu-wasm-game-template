@@ -12,6 +12,23 @@ const SYNC_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const DAILY_MAX_SCORE_CEILING = 5500;
 const LINK_CODE_TTL_MS = 15 * 60 * 1000;
 const SUBMIT_COOLDOWN_MS = 1200;
+const BOUNDS_CACHE_TTL_MS = 60_000;
+
+const boundsCacheByDb = new WeakMap<D1Database, { expiresAt: number; map: Map<string, number> }>();
+
+async function getCuratedMaxScore(db: D1Database, boardKey: string, nowMs: number): Promise<number | null> {
+  const cached = boundsCacheByDb.get(db);
+  if (cached && nowMs < cached.expiresAt) {
+    return cached.map.get(boardKey) ?? null;
+  }
+  const rows = await db.prepare('SELECT board_key, max_score FROM level_bounds').all<{ board_key: string; max_score: number }>();
+  const map = new Map<string, number>();
+  for (const r of rows.results ?? []) {
+    map.set(r.board_key, Number(r.max_score));
+  }
+  boundsCacheByDb.set(db, { expiresAt: nowMs + BOUNDS_CACHE_TTL_MS, map });
+  return map.get(boardKey) ?? null;
+}
 
 function logEvent(level: 'info' | 'warn' | 'error', event: string, requestId: string, fields: Record<string, unknown> = {}): void {
   const payload = JSON.stringify({ level, event, requestId, ts: Date.now(), ...fields });
@@ -322,13 +339,17 @@ export default {
 
         let maxAllowed = DAILY_MAX_SCORE_CEILING;
         if (boardKey.startsWith('curated:')) {
-          const bound = await env.DB.prepare('SELECT max_score FROM level_bounds WHERE board_key = ?1')
-            .bind(boardKey)
-            .first<{ max_score: number }>();
-          if (!bound) {
+          const boundMax = await getCuratedMaxScore(env.DB, boardKey, nowMs);
+          if (boundMax === null) {
             return jsonResponse({ error: 'unknown_board', requestId }, 404, cors);
           }
-          maxAllowed = bound.max_score;
+          maxAllowed = boundMax;
+        } else if (boardKey.startsWith('daily:')) {
+          const dateStr = boardKey.slice('daily:'.length);
+          const maxOpenDate = formatUtcDateKey(nowMs + 86_400_000);
+          if (dateStr > maxOpenDate) {
+            return jsonResponse({ error: 'board_not_open_yet', requestId }, 400, cors);
+          }
         }
 
         if (score > maxAllowed) {
@@ -348,7 +369,11 @@ export default {
              stars = MAX(scores.stars, excluded.stars),
              max_streak = MAX(scores.max_streak, excluded.max_streak),
              clean_pct = MAX(scores.clean_pct, excluded.clean_pct),
-             updated_at = CASE WHEN excluded.score > scores.score THEN excluded.updated_at ELSE scores.updated_at END`,
+             updated_at = CASE WHEN excluded.score > scores.score THEN excluded.updated_at ELSE scores.updated_at END
+           WHERE excluded.score > scores.score
+              OR excluded.stars > scores.stars
+              OR excluded.max_streak > scores.max_streak
+              OR excluded.clean_pct > scores.clean_pct`,
         )
           .bind(boardKey, user.userId, score, stars, maxStreak, cleanPct, nowMs)
           .run();

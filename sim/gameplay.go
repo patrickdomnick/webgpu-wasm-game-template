@@ -62,6 +62,7 @@ func (e *Engine) TapCell(idx int) bool {
 
 	e.moves++
 	e.hintCell = -1
+	e.hintPulseTimer = 0
 	e.lastTapCell = int32(idx)
 	e.lastTapDeltaLit = int32(deltaLit)
 	e.audioTapSeq++
@@ -152,6 +153,7 @@ func (e *Engine) Undo() bool {
 	e.moves = prev.moves
 	e.undoCount++
 	e.hintCell = -1
+	e.hintPulseTimer = 0
 	e.audioUndoSeq++
 	e.settled = false
 	e.renderSync()
@@ -169,6 +171,7 @@ func (e *Engine) ComputeHint() int {
 		return -1
 	}
 	e.hintCell = int32(nextCell)
+	e.hintPulseTimer = 3.5
 	e.hintCount++
 	e.audioHintSeq++
 	e.cellAnims[nextCell].pulse = 1.0
@@ -272,9 +275,13 @@ func (e *Engine) Step(dt float32) {
 		}
 	}
 
-	if e.hintCell >= 0 {
-		// Subtle gentle hint beacon stays active until next tap
-		active = true
+	if e.hintPulseTimer > 0 {
+		e.hintPulseTimer -= dt
+		if e.hintPulseTimer <= 0 {
+			e.hintPulseTimer = 0
+		} else {
+			active = true
+		}
 	}
 
 	e.settled = !active

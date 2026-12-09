@@ -94,3 +94,27 @@ func TestStepZeroAllocationsAndSettles(t *testing.T) {
 		t.Fatal("engine did not settle after 3 seconds of Step")
 	}
 }
+
+func TestHintGlowSettlesToIdle(t *testing.T) {
+	var eng Engine
+	eng.LoadCuratedLevel(0)
+	hint := eng.ComputeHint()
+	if hint < 0 {
+		t.Fatal("ComputeHint returned -1")
+	}
+	if eng.IsSettled() {
+		t.Fatal("expected engine to animate immediately after ComputeHint")
+	}
+
+	// Step for 4 seconds (240 frames @ 60Hz): hint pulse (~3.5s) should settle to steady highlight
+	for i := 0; i < 240; i++ {
+		eng.Step(1.0 / 60.0)
+	}
+	if !eng.IsSettled() {
+		t.Fatal("engine did not settle to 0-FPS idle after hint pulse completed")
+	}
+	hintGlowOff := SceneHeaderFloats + PaletteFloats + hint*CellSceneFloats + 6
+	if eng.Scene[hintGlowOff] < 0.4 {
+		t.Fatalf("expected steady hint glow after settling, got %f", eng.Scene[hintGlowOff])
+	}
+}

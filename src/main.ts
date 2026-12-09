@@ -45,10 +45,21 @@ function el<T extends HTMLElement>(id: string): T {
   return node as T;
 }
 
-function triggerIosHapticSwitch(enabled: boolean): void {
-  if (!enabled || !isTouchDevice()) return;
-  const label = document.getElementById('ios-haptic-label');
-  label?.click();
+function attachHapticOverlays(buttonIds: readonly string[]): void {
+  if (!isTouchDevice()) return;
+  const boardOverlay = document.getElementById('board-haptic-overlay');
+  if (boardOverlay) boardOverlay.hidden = false;
+
+  for (const id of buttonIds) {
+    const btn = document.getElementById(id);
+    if (!btn || btn.querySelector('.btn-haptic-overlay')) continue;
+    btn.classList.add('has-haptic-overlay');
+    const overlay = document.createElement('label');
+    overlay.className = 'btn-haptic-overlay';
+    overlay.htmlFor = 'ios-haptic-switch';
+    overlay.setAttribute('aria-hidden', 'true');
+    btn.append(overlay);
+  }
 }
 
 async function boot(): Promise<void> {
@@ -60,15 +71,28 @@ async function boot(): Promise<void> {
   setLanguagePref(store.settings.language);
   document.documentElement.lang = getLocale();
 
+  const appShell = el<HTMLElement>('app-shell');
+  appShell.dataset.haptics = store.settings.hapticsEnabled ? 'on' : 'off';
+
+  const boardStage = el<HTMLElement>('board-stage');
   const canvas = el<HTMLCanvasElement>('game-canvas');
   const fxLayer = el<HTMLElement>('fx-layer');
   const sound = new Soundscape(store.settings.muted);
+  attachHapticOverlays([
+    'btn-play-campaign',
+    'btn-play-daily',
+    'btn-play-random',
+    'btn-hud-undo',
+    'btn-hud-hint',
+    'btn-next-level',
+  ]);
 
   let activeSheet: ActiveSheet = 'menu';
   let currentDateKey = formatDateKey(new Date());
   let currentLevelIdx = Math.min(Object.keys(store.campaignCompleted).length, TOTAL_CAMPAIGN_LEVELS - 1);
   let lastHandledPhase: SimSnapshot['phase'] = 'menu';
   let displayedScore = 0;
+  let completeGuardUntil = 0;
 
   const config = await loadLiveConfig();
   initErrorReporter({
@@ -233,6 +257,7 @@ async function boot(): Promise<void> {
   };
 
   const handleCompletion = (snap: SimSnapshot): void => {
+    completeGuardUntil = performance.now() + 400;
     if (snap.mode === 'campaign') {
       recordCampaignResult(store, snap.levelIndex, snap.score, snap.stars, snap.moves);
       currentLevelIdx = Math.min(snap.levelIndex + 1, TOTAL_CAMPAIGN_LEVELS - 1);
@@ -350,10 +375,9 @@ async function boot(): Promise<void> {
     spawnCallout(fxLayer, label, screenX * rect.width, screenY * rect.height, snap.lastTapDeltaLit > 0);
   };
 
-  canvas.addEventListener('pointerdown', (e) => {
+  boardStage.addEventListener('pointerdown', (e) => {
     if (activeSheet !== 'none') return;
     sound.unlock();
-    triggerIosHapticSwitch(store.settings.hapticsEnabled);
 
     const rect = canvas.getBoundingClientRect();
     const u = (e.clientX - rect.left) / Math.max(1, rect.width);
@@ -403,12 +427,21 @@ async function boot(): Promise<void> {
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
+    const hidden = document.visibilityState === 'hidden';
+    sound.setVisibilityHidden(hidden);
+    if (!hidden) {
+      gpu.resize(store.settings.batterySaver ? 1.25 : 2.0);
       if (store.settings.solarAuto) applySolarAndTheme();
       void backend.flushOutbox(store);
       void pwaUpdater.checkForUpdate(false);
       markDirty();
     }
+  });
+
+  window.addEventListener('pageshow', () => {
+    gpu.resize(store.settings.batterySaver ? 1.25 : 2.0);
+    if (store.settings.solarAuto) applySolarAndTheme();
+    markDirty();
   });
 
   // Wire UI Buttons
@@ -457,15 +490,22 @@ async function boot(): Promise<void> {
   });
   el('btn-hud-ranks').addEventListener('click', () => void openLeaderboardSheet());
 
-  // Complete sheet
-  el('btn-next-level').addEventListener('click', () => startCampaign(currentLevelIdx));
+  // Complete sheet (guard against synthetic touch ghost-click from the winning board tap)
+  el('btn-next-level').addEventListener('click', () => {
+    if (performance.now() < completeGuardUntil) return;
+    startCampaign(currentLevelIdx);
+  });
   el('btn-replay-level').addEventListener('click', () => {
+    if (performance.now() < completeGuardUntil) return;
     const snap = sim.getSnapshot();
     if (snap.mode === 'daily') startDaily();
     else if (snap.mode === 'random') startRandom(snap.seed);
     else startCampaign(snap.levelIndex);
   });
-  el('btn-complete-menu').addEventListener('click', () => setSheet('menu'));
+  el('btn-complete-menu').addEventListener('click', () => {
+    if (performance.now() < completeGuardUntil) return;
+    setSheet('menu');
+  });
 
   // Settings sheet
   el('btn-close-settings').addEventListener('click', () => setSheet('menu'));
@@ -483,6 +523,7 @@ async function boot(): Promise<void> {
   });
   el('btn-toggle-haptics').addEventListener('click', () => {
     store.settings.hapticsEnabled = !store.settings.hapticsEnabled;
+    appShell.dataset.haptics = store.settings.hapticsEnabled ? 'on' : 'off';
     saveStore(store);
     renderSettingsSheet();
   });

@@ -104,6 +104,7 @@ func (e *Engine) startBoard(mode int32, levelIdx int32, gridSide int, themeIdx i
 	e.undoCount = 0
 	e.hintCount = 0
 	e.hintCell = -1
+	e.hintPulseTimer = 0
 	e.undoTop = 0
 	e.lastTapCell = -1
 	e.lastTapDeltaLit = 0

@@ -17,7 +17,7 @@ One line per area: what owns what. For large files, `grep -n` for the symbol you
 - `webgpu.ts` — adapter/device setup, `createRenderPipelineAsync`, dynamic DPR scaling, `device.lost` recovery.
 
 ## App shell — `src/`
-- `main.ts` — boot, `SCENE_BUFFER_BYTES`, 0-FPS idle `rAF` loop, pointer/keyboard input, sheet orchestration.
+- `main.ts` (**big**, ~670 lines — grep, don't read whole) — boot, `SCENE_BUFFER_BYTES`, 0-FPS idle `rAF` loop, pointer/keyboard input, sheet orchestration.
 - `wasmBridge.ts` — streaming WASM loader and typed `SimSnapshot` / `CellTelemetry` views.
 - `camera.ts` — adaptive pinhole raycast matching `raytrace.wgsl` (`unprojectScreenToPlane`, `projectWorldToScreen`).
 - `audio/soundscape.ts` — zero-asset procedural Web Audio + iOS `audioSession` + `'interrupted'` recovery + `navigator.vibrate`.
@@ -34,4 +34,4 @@ One line per area: what owns what. For large files, `grep -n` for the symbol you
 ## Automation & Tests
 - `scripts/check-contracts.mjs` — fast <100 ms guard (ABI, WGSL, spoilers, PWA paths, i18n, bounds, release parity).
 - `scripts/inspect-backend.mjs`, `scripts/sync-feedback-to-github.mjs`, `scripts/player-stats.mjs`, `scripts/check-conventional-commit.mjs`, `scripts/classify-dependabot-pr.mjs`.
-- `tests/unit/*.test.mjs`, `tests/e2e/playtest.spec.ts`, `tests/e2e/webgpu-flags.ts`.
+- `tests/unit/*.test.mjs`, `tests/e2e/playtest.spec.ts` (PR gate), `tests/e2e/ai-playtest.spec.ts` (`pnpm playtest:ai` feedback generator), `tests/e2e/pixel-audit.ts`, `tests/e2e/webgpu-flags.ts`.

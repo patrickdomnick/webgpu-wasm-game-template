@@ -23,7 +23,7 @@ A production-grade, **mobile-first, Apple-first** (plus Android & Desktop) start
   - Cloudflare Worker + D1 SQLite: anonymous-first 256-bit device tokens (SHA-256 hashed), single-use expiring Sync Codes (`PP-XXXX-XX`), offline score Outbox, per-board `level_bounds` anti-cheat, trusted `/api/time`, `/api/health`.
   - End-to-end `X-Request-Id` tracing + `[observability.traces]` (`head_sampling_rate = 1`) + crash & feedback → GitHub Issues daily sync + `pnpm api:inspect` read-only CLI + 6-hour health monitor + nightly player stats badges.
 - **CI/CD, Security & AI Ergonomics (`.github/`, `AGENTS.md`, `scripts/`)**:
-  - Fail-fast `<100ms` contract guard (`pnpm check:contracts`), Go unit tests, Node `node:sqlite` Worker tests, CodeQL (Go + TS/JS), Playwright SwiftShader WebGPU E2E (mobile + desktop).
+  - Fail-fast `<100ms` contract guard (`pnpm check:contracts`), Go unit tests, `govulncheck` Go vulnerability scanner, `pnpm audit`, Node `node:sqlite` Worker tests, CodeQL (Go + TS/JS), Playwright SwiftShader WebGPU E2E (mobile + desktop), plus `pnpm playtest:ai` autonomous playtest & feedback report generator.
   - Conventional Commits guard, Release Please automated versioning/changelogs, Dependabot with 7-day cooldown & CI-gated minor/patch auto-merge.
   - Token-efficient `AGENTS.md`, `docs/REPO_MAP.md`, living specs, ADRs, and `.agents/skills/`.
 
@@ -37,7 +37,10 @@ pnpm --dir workers/api install
 # 2. Run full verification (contracts + Go + Worker SQLite + WASM + Vite + Playwright WebGPU E2E)
 pnpm verify
 
-# 3. Start hot-reloading dev server (auto-rebuilds Go WASM + Vite HMR on :5173)
+# 3. Run autonomous AI playtest & generate feedback report (`test-results/ai-playtest-report.md`)
+pnpm playtest:ai
+
+# 4. Start hot-reloading dev server (auto-rebuilds Go WASM + Vite HMR on :5173)
 pnpm dev
 ```
 

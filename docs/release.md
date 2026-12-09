@@ -18,5 +18,9 @@
 - `.github/workflows/deploy-pages.yml` builds WASM + Vite and publishes `./dist` to GitHub Pages on push to `main`.
 - `.github/workflows/deploy-worker.yml` runs tests, applies D1 migrations, syncs `seed-bounds.sql` when changed, deploys the Cloudflare Worker, and smoke-tests `/api/health`. Unconfigured repos skip remote steps cleanly.
 
+## CI & Dependencies
+- `.github/workflows/ci.yml` runs with zero secrets (contracts, `pnpm audit`, Go tests, `govulncheck`, Node/SQLite Worker tests, WASM/Vite builds, Playwright WebGPU E2E). Do **not** rename its workflow (`CI (Pull Request Gate)`) or job (`Verify Contracts, Go Sim, Worker SQLite, WASM & Vite Build`): `dependabot-auto-merge.yml` and branch rulesets match them by name.
+- `.github/dependabot.yml` groups minor/patch updates with a 7-day cooldown; `dependabot-auto-merge.yml` squash-merges passing minor/patch/security PRs and holds major bumps for human review.
+
 ## Portability Invariant
 - Keep `vite.config.ts` at `base: './'` and every runtime asset/PWA URL relative (`./game.wasm`, `./manifest.webmanifest`, `./sw.js`, `./apple-touch-icon.png`) so the same bundle runs on `localhost`, custom domains, and subpath GitHub Pages URLs.

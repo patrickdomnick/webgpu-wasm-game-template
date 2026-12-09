@@ -69,6 +69,17 @@ export class Soundscape {
     }
   }
 
+  setVisibilityHidden(hidden: boolean): void {
+    if (!this.ctx) return;
+    if (hidden) {
+      if (this.ctx.state === 'running') {
+        void this.ctx.suspend().catch(() => undefined);
+      }
+    } else if (!this.muted) {
+      void this.ctx.resume().catch(() => undefined);
+    }
+  }
+
   unlock(): void {
     configureIosAudioSession();
     if (!this.ctx) {

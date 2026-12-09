@@ -45,6 +45,12 @@ body {
   overflow: hidden;
 }
 
+#board-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
 #game-canvas {
   display: block;
   width: 100%;
@@ -52,20 +58,54 @@ body {
   touch-action: none;
 }
 
+.board-haptic-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: block;
+  background: transparent;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
 #fx-layer {
   position: absolute;
   inset: 0;
   pointer-events: none;
   overflow: hidden;
+  z-index: 3;
 }
 
-.sr-only-switch {
+.ios-haptic-switch {
   position: fixed;
-  width: 1px;
-  height: 1px;
+  left: 0;
+  bottom: 0;
+  width: 44px;
+  height: 28px;
+  margin: 0;
+  padding: 0;
   opacity: 0.001;
   pointer-events: none;
-  left: -9999px;
+}
+
+.has-haptic-overlay {
+  position: relative;
+  overflow: hidden;
+}
+
+.btn-haptic-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: block;
+  cursor: pointer;
+  background: transparent;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#app-shell[data-haptics='off'] .btn-haptic-overlay,
+#app-shell[data-haptics='off'] .board-haptic-overlay {
+  pointer-events: none;
 }
 
 .hud-bar {

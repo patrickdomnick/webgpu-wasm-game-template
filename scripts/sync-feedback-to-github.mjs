@@ -71,6 +71,19 @@ async function createGithubIssue(repo, ghToken, payload) {
   return await res.json();
 }
 
+async function postIssueComment(repo, ghToken, issueNumber, body) {
+  const res = await fetch(`https://api.github.com/repos/${repo}/issues/${issueNumber}/comments`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${ghToken}`,
+      Accept: 'application/vnd.github+json',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ body }),
+  });
+  if (!res.ok) throw new Error(`GitHub Issue comment failed (${res.status})`);
+}
+
 async function main() {
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID ?? '';
   const cfToken = process.env.CLOUDFLARE_API_TOKEN ?? '';
@@ -133,6 +146,28 @@ async function main() {
       dbId,
       `UPDATE client_errors SET status = 'synced', github_issue_number = ?1, github_issue_url = ?2, reported_count = count, synced_at = ?3 WHERE fingerprint = ?4`,
       [issue.number, issue.html_url, now, errRow.fingerprint],
+    );
+  }
+
+  const doubledErrors = await queryD1(
+    accountId,
+    cfToken,
+    dbId,
+    `SELECT * FROM client_errors WHERE status = 'synced' AND github_issue_number IS NOT NULL AND count >= MAX(reported_count * 2, reported_count + 5) LIMIT 10`,
+  );
+  for (const errRow of doubledErrors) {
+    await postIssueComment(
+      repo,
+      ghToken,
+      errRow.github_issue_number,
+      `Crash occurrence spike: now **${Number(errRow.count)}** total occurrences (last version \`${sanitizeMarkdown(errRow.last_version)}\`, trace \`${sanitizeMarkdown(errRow.request_id || 'none')}\`).`,
+    );
+    await queryD1(
+      accountId,
+      cfToken,
+      dbId,
+      `UPDATE client_errors SET reported_count = count, synced_at = ?1 WHERE fingerprint = ?2`,
+      [now, errRow.fingerprint],
     );
   }
 }

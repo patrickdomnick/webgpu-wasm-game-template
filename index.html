@@ -14,15 +14,24 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <link rel="preload" href="./game.wasm" as="fetch" crossorigin="anonymous" />
   </head>
   <body>
-    <main id="app-shell">
-      <canvas id="game-canvas" aria-label="Prism Pulse raytraced game board"></canvas>
+    <main id="app-shell" data-haptics="on">
+      <div id="board-stage">
+        <canvas id="game-canvas" aria-label="Prism Pulse raytraced game board"></canvas>
+        <label
+          id="board-haptic-overlay"
+          for="ios-haptic-switch"
+          class="board-haptic-overlay"
+          aria-hidden="true"
+          hidden
+        ></label>
+      </div>
       <div id="fx-layer" aria-hidden="true"></div>
 
-      <!-- Hidden iOS Safari 26+ native Taptic Engine switch -->
-      <input type="checkbox" switch id="ios-haptic-switch" class="sr-only-switch" tabindex="-1" aria-hidden="true" />
-      <label id="ios-haptic-label" for="ios-haptic-switch" class="sr-only-switch" aria-hidden="true"></label>
+      <!-- Native iOS Safari 26+ Taptic Engine switch (positioned inside viewport at low opacity) -->
+      <input type="checkbox" switch id="ios-haptic-switch" class="ios-haptic-switch" tabindex="-1" aria-hidden="true" />
 
       <!-- In-App Atomic PWA Update Pill -->
       <div id="update-banner" class="update-banner" hidden>

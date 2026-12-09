@@ -7,6 +7,7 @@ export interface RendererDiagnostics {
   height: number;
   dpr: number;
   isIdleThrottled: boolean;
+  thermalThrottled: boolean;
   renderedFrames: number;
   lastFrameMs: number;
   validationErrors: string[];
@@ -31,6 +32,10 @@ export class WebGPURaytracer {
   private width = 1;
   private height = 1;
   private dpr = 1;
+  private maxDprCap = 2.0;
+  private slowFrameStreak = 0;
+  private thermalDprCap = 2.0;
+  private thermalThrottled = false;
   private renderedFrames = 0;
   private lastFrameMs = 0;
   private isIdleThrottled = false;
@@ -178,7 +183,8 @@ export class WebGPURaytracer {
   }
 
   resize(maxDpr = 2.0): void {
-    const cap = this.isSoftwareAdapter ? 0.5 : maxDpr;
+    this.maxDprCap = maxDpr;
+    const cap = this.isSoftwareAdapter ? 0.5 : Math.min(maxDpr, this.thermalDprCap);
     const dpr = Math.min(window.devicePixelRatio || 1, cap);
     const rect = this.canvas.getBoundingClientRect();
     const standalone = document.documentElement.classList.contains('is-standalone');
@@ -245,6 +251,20 @@ export class WebGPURaytracer {
     this.device.queue.submit([encoder.finish()]);
     this.renderedFrames++;
     this.lastFrameMs = performance.now() - t0;
+
+    if (!this.isSoftwareAdapter) {
+      if (this.lastFrameMs > 28) {
+        this.slowFrameStreak++;
+        if (this.slowFrameStreak >= 12 && this.thermalDprCap > 1.0) {
+          this.thermalDprCap = Math.max(1.0, Number((this.thermalDprCap - 0.25).toFixed(2)));
+          this.thermalThrottled = true;
+          this.slowFrameStreak = 0;
+          this.resize(this.maxDprCap);
+        }
+      } else {
+        this.slowFrameStreak = 0;
+      }
+    }
   }
 
   async flush(): Promise<void> {
@@ -259,6 +279,7 @@ export class WebGPURaytracer {
       height: this.height,
       dpr: this.dpr,
       isIdleThrottled: this.isIdleThrottled,
+      thermalThrottled: this.thermalThrottled,
       renderedFrames: this.renderedFrames,
       lastFrameMs: this.lastFrameMs,
       validationErrors: [...this.validationErrors],

@@ -67,3 +67,12 @@ updates:
         update-types:
           - 'minor'
           - 'patch'
+
+  # sim/go.mod currently uses pure Go stdlib (0 external dependencies).
+  # Uncomment this block if you add external Go packages to sim/go.mod:
+  # - package-ecosystem: 'gomod'
+  #   directory: '/sim'
+  #   schedule:
+  #     interval: 'weekly'
+  #   cooldown:
+  #     default-days: 7

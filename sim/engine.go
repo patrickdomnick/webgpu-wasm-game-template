@@ -103,9 +103,10 @@ type Engine struct {
 	stars     int32
 	streak    int32
 	maxStreak int32
-	undoCount int32
-	hintCount int32
-	hintCell  int32
+	undoCount      int32
+	hintCount      int32
+	hintCell       int32
+	hintPulseTimer float32
 
 	themeIdx  int32
 	solarHour float32

@@ -128,6 +128,29 @@ test('Worker health, time, X-Request-Id correlation, auth, sync code, scores, fe
   });
   assert.equal(valid.res.status, 200);
 
+  // Future daily board rejected
+  db.prepare('UPDATE users SET last_submit_ms = 0 WHERE user_id = ?').run(reg.data.userId);
+  const futureDaily = await callWorker(d1, '/api/scores', {
+    method: 'POST',
+    token: reg.data.token,
+    body: { boardKey: 'daily:20991231', score: 1500, stars: 3, maxStreak: 2, cleanPct: 100 },
+  });
+  assert.equal(futureDaily.res.status, 400);
+  assert.equal(futureDaily.data.error, 'board_not_open_yet');
+
+  // Lower re-submission skips overwrite and preserves higher score & timestamp
+  const beforeRow = db.prepare('SELECT score, updated_at FROM scores WHERE user_id = ?').get(reg.data.userId);
+  db.prepare('UPDATE users SET last_submit_ms = 0 WHERE user_id = ?').run(reg.data.userId);
+  const lower = await callWorker(d1, '/api/scores', {
+    method: 'POST',
+    token: reg.data.token,
+    body: { boardKey: 'curated:0', score: 900, stars: 1, maxStreak: 0, cleanPct: 50 },
+  });
+  assert.equal(lower.res.status, 200);
+  const afterRow = db.prepare('SELECT score, updated_at FROM scores WHERE user_id = ?').get(reg.data.userId);
+  assert.equal(afterRow.score, 1850);
+  assert.equal(afterRow.updated_at, beforeRow.updated_at);
+
   const lb = await callWorker(d1, '/api/leaderboard?board=curated:0');
   assert.equal(lb.res.status, 200);
   assert.equal(lb.data.entries.length, 1);

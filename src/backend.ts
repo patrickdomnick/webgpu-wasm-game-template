@@ -167,7 +167,7 @@ export function createBackendClient(config: LiveConfig): BackendClient {
         token: store.auth.token,
         body: input,
       });
-      if (!res.ok && (res.status === 0 || res.status >= 500)) {
+      if (!res.ok && (res.status === 0 || res.status === 426 || res.status >= 500)) {
         enqueueOutboxScore(store, { ...input, queuedAt: Date.now() });
         saveStore(store);
       }
@@ -192,7 +192,7 @@ export function createBackendClient(config: LiveConfig): BackendClient {
             cleanPct: item.cleanPct,
           },
         });
-        if (res.ok || (res.status >= 400 && res.status < 500)) {
+        if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 426)) {
           if (res.ok) flushed++;
         } else {
           remaining.push(item);

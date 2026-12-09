@@ -94,9 +94,10 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           BOUNDS_CHANGED: ${{ steps.seed-check.outputs.bounds_changed }}
         run: |
-          pnpm exec wrangler d1 migrations apply prism-pulse-db --remote -y
+          DB_NAME="$(node -e "const fs = require('fs'); const m = fs.readFileSync('wrangler.toml','utf8').match(/database_name\s*=\s*\"([^\"]+)\"/); console.log(m ? m[1] : '');")"
+          pnpm exec wrangler d1 migrations apply "$DB_NAME" --remote -y
           if [ "$BOUNDS_CHANGED" = "true" ]; then
-            pnpm exec wrangler d1 execute prism-pulse-db --remote --file=seed-bounds.sql -y
+            pnpm exec wrangler d1 execute "$DB_NAME" --remote --file=seed-bounds.sql -y
           fi
 
       - name: Deploy Worker to Cloudflare Edge

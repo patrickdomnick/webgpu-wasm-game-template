@@ -1,0 +1,11 @@
+name: Bug Report
+description: Report a rendering, simulation, PWA, or backend bug
+labels: ['bug']
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Include steps to reproduce, device/browser (e.g., iPhone 16 Safari 26 PWA), and any Request ID if applicable.
+    validations:
+      required: true

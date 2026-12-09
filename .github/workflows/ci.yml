@@ -3,17 +3,20 @@ name: CI (Pull Request Gate)
 on:
   pull_request:
     branches: ['main']
+  push:
+    branches: ['main']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: 'ci-pr-${{ github.ref }}'
+  group: 'ci-${{ github.ref }}'
   cancel-in-progress: true
 
 jobs:
   verify:
+    # Do not rename this job: required status checks and dependabot-auto-merge depend on the workflow/job contract.
     name: Verify Contracts, Go Sim, Worker SQLite, WASM & Vite Build
     runs-on: ubuntu-latest
     steps:
@@ -51,8 +54,16 @@ jobs:
       - name: Run fail-fast contract guard
         run: pnpm check:contracts
 
+      - name: Run dependency audit (high/critical CVEs)
+        run: |
+          pnpm audit --audit-level=high
+          pnpm --dir workers/api audit --audit-level=high
+
       - name: Run Go simulation unit tests
         run: pnpm test:go
+
+      - name: Run Go vulnerability scanner (govulncheck)
+        run: cd sim && go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
       - name: Run unit & real SQLite Worker integration tests
         run: pnpm test:unit

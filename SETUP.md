@@ -19,11 +19,38 @@ After renaming, run `pnpm verify` to verify every contract, unit test, WASM buil
 
 ---
 
-## 2. Enable GitHub Pages & Release Please (1 Minute)
+## 2. Enable GitHub Pages, Release Please & CI Rules (One Command)
 
-1. In GitHub → **Settings → Pages → Build and deployment**, set **Source** to **GitHub Actions**.
-2. In **Settings → Actions → General → Workflow permissions**, enable **Read and write permissions** and **Allow GitHub Actions to create and approve pull requests** (for Release Please & Dependabot Auto-Merge).
-3. Optional custom domain: add `public/CNAME` containing your domain and add it to `workers/api/wrangler.toml` `ALLOWED_ORIGINS`.
+After creating your repo from this template, run this once with `gh` (replace `OWNER/REPO`):
+
+```bash
+# 1. Allow GitHub Actions to open/approve Release Please & Dependabot Auto-Merge PRs
+gh api -X PUT repos/OWNER/REPO/actions/permissions/workflow -f default_workflow_permissions=read -F can_approve_pull_request_reviews=true
+
+# 2. Enable GitHub Pages (Workflow source) — Deploy to GitHub Pages also passes enablement: true
+gh api -X POST repos/OWNER/REPO/pages -f build_type=workflow
+
+# 3. Require the CI status check on main before PR merges (recommended)
+gh api -X POST repos/OWNER/REPO/rulesets --input - <<'EOF'
+{
+  "name": "Protect main",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+  "rules": [
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "required_status_checks": [{ "context": "Verify Contracts, Go Sim, Worker SQLite, WASM & Vite Build" }]
+      }
+    }
+  ]
+}
+EOF
+```
+
+- Optional custom domain: add `public/CNAME` containing your domain and add it to `workers/api/wrangler.toml` `ALLOWED_ORIGINS`.
 
 ---
 
