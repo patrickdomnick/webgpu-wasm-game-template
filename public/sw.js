@@ -1,4 +1,4 @@
-const CACHE_NAME = 'prism-pulse-v0.1.0'; // x-release-please-version
+const CACHE_NAME = 'prism-pulse-v0.2.0'; // x-release-please-version
 const CORE_PRECACHE_URLS = [
   './',
   './index.html',
