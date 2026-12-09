@@ -102,10 +102,10 @@ test('Autonomous AI Playtest & Feedback Report (all modes, real taps, themes, so
   }
 
   await page.evaluate(() => {
-    window.__GAME_TEST__!.startDaily(20261209);
+    window.__GAME_TEST__!.startDaily(20260115);
     return window.__GAME_TEST__!.stepTicks(6);
   });
-  levels.push(await playBoardToCompletion('Daily 20261209'));
+  levels.push(await playBoardToCompletion('Daily 20260115'));
 
   for (const seed of [4242, 9001]) {
     await page.evaluate((s) => {

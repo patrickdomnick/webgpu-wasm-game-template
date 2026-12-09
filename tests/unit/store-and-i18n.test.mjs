@@ -25,8 +25,8 @@ test('store defaults, migration, progression, and outbox deduplication', () => {
   assert.equal(migrated.campaignCompleted[0].bestStars, 3);
   assert.equal(migrated.campaignCompleted[0].bestMoves, 2);
 
-  recordDailyResult(migrated, '20261209', 1500, 3, 4);
-  assert.equal(migrated.dailyCompleted['20261209'].bestScore, 1500);
+  recordDailyResult(migrated, '20260115', 1500, 3, 4);
+  assert.equal(migrated.dailyCompleted['20260115'].bestScore, 1500);
 
   enqueueOutboxScore(migrated, {
     boardKey: 'curated:0',
@@ -51,7 +51,7 @@ test('store defaults, migration, progression, and outbox deduplication', () => {
 test('i18n interpolation and clock date key formatting', () => {
   setLanguagePref('en');
   assert.equal(t('hud.moves', { moves: 2, par: 4 }), 'Moves 2/4');
-  const key = formatDateKey(new Date(Date.UTC(2026, 11, 9, 12, 0, 0)));
-  assert.equal(key, '20261209');
-  assert.equal(dateKeyToNumber(key), 20261209);
+  const key = formatDateKey(new Date(Date.UTC(2026, 0, 15, 12, 0, 0)));
+  assert.equal(key, '20260115');
+  assert.equal(dateKeyToNumber(key), 20260115);
 });

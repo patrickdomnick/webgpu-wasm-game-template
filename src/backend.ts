@@ -32,6 +32,7 @@ export interface BackendClient {
   flushOutbox(store: AppStore): Promise<number>;
   fetchLeaderboard(store: AppStore, boardKey: string): Promise<LeaderboardEntry[]>;
   submitFeedback(store: AppStore, category: 'bug' | 'idea' | 'feedback', message: string, diagnostics: Record<string, unknown>): Promise<boolean>;
+  resetCircuit(): void;
 }
 
 function getPlatformTag(): string {
@@ -46,12 +47,17 @@ export function createBackendClient(config: LiveConfig): BackendClient {
   const isCloud = config.leaderboard.mode === 'cloudflare' && Boolean(config.leaderboard.apiBaseUrl);
   const baseUrl = config.leaderboard.apiBaseUrl;
   const timeoutMs = config.leaderboard.requestTimeoutMs;
+  let consecutiveFailures = 0;
+  let circuitOpenUntil = 0;
 
   async function apiFetch<T>(
     path: string,
     opts: { method?: string; token?: string; body?: unknown } = {},
   ): Promise<{ ok: boolean; status: number; data: T | null; requestId: string }> {
     const requestId = generateRequestId();
+    if (Date.now() < circuitOpenUntil) {
+      return { ok: false, status: 0, data: null, requestId };
+    }
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
@@ -67,11 +73,19 @@ export function createBackendClient(config: LiveConfig): BackendClient {
         body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
         signal: ctrl.signal,
       });
+      if (res.status >= 500) {
+        consecutiveFailures++;
+        if (consecutiveFailures >= 2) circuitOpenUntil = Date.now() + 30_000;
+      } else {
+        consecutiveFailures = 0;
+      }
       const data = res.headers.get('content-type')?.includes('application/json')
         ? ((await res.json()) as T)
         : null;
       return { ok: res.ok, status: res.status, data, requestId: res.headers.get('X-Request-Id') ?? requestId };
     } catch {
+      consecutiveFailures++;
+      if (consecutiveFailures >= 2) circuitOpenUntil = Date.now() + 30_000;
       return { ok: false, status: 0, data: null, requestId };
     } finally {
       clearTimeout(timer);
@@ -273,6 +287,11 @@ export function createBackendClient(config: LiveConfig): BackendClient {
         },
       });
       return res.ok;
+    },
+
+    resetCircuit(): void {
+      consecutiveFailures = 0;
+      circuitOpenUntil = 0;
     },
   };
 }

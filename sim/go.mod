@@ -1,3 +1,3 @@
-module github.com/patrickdomnick/webgpu-wasm-game-template/sim
+module prism-pulse/sim
 
 go 1.26

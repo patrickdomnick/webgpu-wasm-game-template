@@ -204,11 +204,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     hitKind = 1;
   }
 
-  let prismHit = tracePrisms(camPos, rd, hitT);
-  if (prismHit.y >= 0.0) {
-    hitT = prismHit.x;
-    hitKind = 2;
-    hitPrismIdx = i32(prismHit.y + 0.5);
+  // Early-out bounding slab: skip raymarching all 16 prisms for background pixels
+  let stageBounds = intersectBox(camPos, rd, vec3<f32>(0.0, 0.20, 0.0), vec3<f32>(boardHalf, 0.42, boardHalf));
+  if (stageBounds.x > 0.0 && stageBounds.x < hitT) {
+    let prismHit = tracePrisms(camPos, rd, hitT);
+    if (prismHit.y >= 0.0) {
+      hitT = prismHit.x;
+      hitKind = 2;
+      hitPrismIdx = i32(prismHit.y + 0.5);
+    }
   }
 
   if (hitKind == 1) {

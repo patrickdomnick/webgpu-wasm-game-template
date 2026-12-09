@@ -138,3 +138,15 @@ export function t(key: TranslationKey, params?: Record<string, string | number>)
   }
   return text;
 }
+
+/** Hydrates all `[data-i18n]` text nodes and `[data-i18n-placeholder]` attributes in the DOM. */
+export function hydrateI18n(root: ParentNode = document): void {
+  root.querySelectorAll<HTMLElement>('[data-i18n]').forEach((node) => {
+    const key = node.dataset.i18n as TranslationKey | undefined;
+    if (key) node.textContent = t(key);
+  });
+  root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('[data-i18n-placeholder]').forEach((node) => {
+    const key = node.dataset.i18nPlaceholder as TranslationKey | undefined;
+    if (key) node.placeholder = t(key);
+  });
+}

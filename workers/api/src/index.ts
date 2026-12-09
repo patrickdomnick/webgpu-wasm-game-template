@@ -44,22 +44,31 @@ function resolveRequestId(request: Request): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function buildCorsHeaders(request: Request, env: Env, requestId: string): Record<string, string> {
-  const origin = request.headers.get('Origin') ?? '';
-  const allowed = (env.ALLOWED_ORIGINS ?? '')
+function checkCors(
+  request: Request,
+  env: Env,
+  requestId: string,
+): { allowed: boolean; headers: Record<string, string> } {
+  const origin = request.headers.get('Origin')?.trim() ?? '';
+  const allowedList = (env.ALLOWED_ORIGINS ?? '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
 
-  const allowOrigin = origin && (allowed.includes('*') || allowed.includes(origin)) ? origin : allowed[0] ?? '*';
-  return {
-    'Access-Control-Allow-Origin': allowOrigin,
+  const isAllowedOrigin = !origin || allowedList.includes(origin);
+  const headers: Record<string, string> = {
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Request-Id',
     'Access-Control-Expose-Headers': 'X-Request-Id',
     'Vary': 'Origin',
     'X-Request-Id': requestId,
   };
+  if (origin && isAllowedOrigin) {
+    headers['Access-Control-Allow-Origin'] = origin;
+  } else if (!origin && allowedList[0]) {
+    headers['Access-Control-Allow-Origin'] = allowedList[0];
+  }
+  return { allowed: isAllowedOrigin, headers };
 }
 
 function jsonResponse(data: unknown, status: number, cors: Record<string, string>): Response {
@@ -162,8 +171,11 @@ function formatUtcDateKey(nowMs: number): string {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const requestId = resolveRequestId(request);
-    const cors = buildCorsHeaders(request, env, requestId);
+    const { allowed: corsAllowed, headers: cors } = checkCors(request, env, requestId);
 
+    if (!corsAllowed && (request.method === 'OPTIONS' || request.method === 'POST')) {
+      return jsonResponse({ error: 'origin_not_allowed', requestId }, 403, cors);
+    }
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: cors });
     }

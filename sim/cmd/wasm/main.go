@@ -5,7 +5,7 @@ package main
 import (
 	"unsafe"
 
-	"github.com/patrickdomnick/webgpu-wasm-game-template/sim"
+	"prism-pulse/sim"
 )
 
 var engine sim.Engine

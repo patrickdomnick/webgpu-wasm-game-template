@@ -7,7 +7,8 @@ export function formatDateKey(date: Date): string {
 
 export function dateKeyToNumber(key: string): number {
   const n = Number.parseInt(key, 10);
-  return Number.isFinite(n) && n > 20200101 ? n : 20261209;
+  if (Number.isFinite(n) && n > 20200101) return n;
+  return Number.parseInt(formatDateKey(new Date()), 10);
 }
 
 /**

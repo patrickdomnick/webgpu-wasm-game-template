@@ -63,6 +63,7 @@ export interface SimSnapshot {
   lastTapDeltaLit: number;
   seed: number;
   cleanPct: number;
+  shockProgress: number;
   audio: AudioEventCounters;
 }
 
@@ -213,6 +214,7 @@ export class WasmSimulation {
       lastTapDeltaLit: Math.round(s[24]),
       seed: ((seedHi << 16) | seedLo) >>> 0,
       cleanPct: Math.round(s[27]),
+      shockProgress: s[28] ?? 0,
       audio: {
         tapSeq: Math.round(s[18]),
         streakSeq: Math.round(s[19]),

@@ -50,7 +50,7 @@ async function callWorker(d1, pathname, opts = {}) {
   const req = new Request(`https://api.example.test${pathname}`, {
     method: opts.method ?? 'GET',
     headers: {
-      Origin: 'http://localhost:5173',
+      Origin: opts.origin ?? 'http://localhost:5173',
       'X-Request-Id': opts.requestId ?? 'test-req-123456',
       ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
       ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
@@ -179,4 +179,13 @@ test('Worker health, time, X-Request-Id correlation, auth, sync code, scores, fe
   const errRow = db.prepare('SELECT count, request_id FROM client_errors').get();
   assert.equal(errRow.count, 2);
   assert.equal(errRow.request_id, 'crash-trace-888');
+
+  // Disallowed Origin rejected with 403
+  const evilOrigin = await callWorker(d1, '/api/auth/register', {
+    method: 'POST',
+    origin: 'https://evil.example',
+    body: { displayName: 'Evil' },
+  });
+  assert.equal(evilOrigin.res.status, 403);
+  assert.equal(evilOrigin.data.error, 'origin_not_allowed');
 });

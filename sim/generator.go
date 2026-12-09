@@ -154,7 +154,7 @@ func (e *Engine) LoadCuratedLevel(idx int) {
 // LoadDaily loads a deterministic daily puzzle from dateKey (YYYYMMDD).
 func (e *Engine) LoadDaily(dateKey uint32) {
 	if dateKey == 0 {
-		dateKey = 20261209
+		dateKey = 20260101
 	}
 	seed := dateKey*0x9E3779B1 ^ 0x45D9F3B
 	theme := int(dateKey % uint32(NumThemes))

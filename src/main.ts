@@ -2,28 +2,15 @@ import { Soundscape } from './audio/soundscape';
 import { createBackendClient } from './backend';
 import { projectWorldToScreen, unprojectScreenToPlane } from './camera';
 import { dateKeyToNumber, formatDateKey, resolveTrustedDateKey } from './clock';
-import { loadLiveConfig } from './config';
+import { DEFAULT_CONFIG, loadLiveConfig, type LiveConfig } from './config';
 import { initErrorReporter, installGlobalErrorListeners, reportClientError } from './errorReporter';
-import { getLocale, setLanguagePref, t } from './i18n';
-import {
-  isIosDevice,
-  isMacSafari,
-  isStandalonePwa,
-  isTouchDevice,
-  setupInstallPrompt,
-  setupPwaUpdateManager,
-} from './pwa';
+import { getLocale, hydrateI18n, setLanguagePref, t } from './i18n';
+import { isStandalonePwa, isTouchDevice, setupInstallPrompt, setupPwaUpdateManager } from './pwa';
 import { WebGPURaytracer } from './renderer/webgpu';
-import {
-  loadStore,
-  recordCampaignResult,
-  recordDailyResult,
-  saveStore,
-  type AppStore,
-} from './store';
+import { loadStore, recordCampaignResult, recordDailyResult, saveStore, type AppStore } from './store';
 import { installTestBridge } from './testBridge';
 import { spawnCallout, updateRollingScore } from './ui/fx';
-import { renderAvatarSwatches, renderLeaderboardRows } from './ui/sheets';
+import { byId, createSheetsController } from './ui/sheets';
 import { type SimSnapshot, WasmSimulation } from './wasmBridge';
 import './style.css';
 
@@ -32,17 +19,9 @@ declare const __APP_VERSION__: string | undefined;
 export const SCENE_BUFFER_BYTES = 168 * 4;
 const TOTAL_CAMPAIGN_LEVELS = 5;
 
-type ActiveSheet = 'menu' | 'settings' | 'profile' | 'leaderboard' | 'feedback' | 'complete' | 'none';
-
 function getLocalSolarHours(): number {
   const now = new Date();
   return now.getHours() + now.getMinutes() / 60;
-}
-
-function el<T extends HTMLElement>(id: string): T {
-  const node = document.getElementById(id);
-  if (!node) throw new Error(`Missing DOM element #${id}`);
-  return node as T;
 }
 
 function attachHapticOverlays(buttonIds: readonly string[]): void {
@@ -70,13 +49,14 @@ async function boot(): Promise<void> {
   const store: AppStore = loadStore();
   setLanguagePref(store.settings.language);
   document.documentElement.lang = getLocale();
+  hydrateI18n();
 
-  const appShell = el<HTMLElement>('app-shell');
+  const appShell = byId('app-shell');
   appShell.dataset.haptics = store.settings.hapticsEnabled ? 'on' : 'off';
 
-  const boardStage = el<HTMLElement>('board-stage');
-  const canvas = el<HTMLCanvasElement>('game-canvas');
-  const fxLayer = el<HTMLElement>('fx-layer');
+  const boardStage = byId('board-stage');
+  const canvas = byId<HTMLCanvasElement>('game-canvas');
+  const fxLayer = byId('fx-layer');
   const sound = new Soundscape(store.settings.muted);
   attachHapticOverlays([
     'btn-play-campaign',
@@ -87,35 +67,41 @@ async function boot(): Promise<void> {
     'btn-next-level',
   ]);
 
-  let activeSheet: ActiveSheet = 'menu';
   let currentDateKey = formatDateKey(new Date());
   let currentLevelIdx = Math.min(Object.keys(store.campaignCompleted).length, TOTAL_CAMPAIGN_LEVELS - 1);
   let lastHandledPhase: SimSnapshot['phase'] = 'menu';
+  let completionRecorded = false;
+  let completionPresented = false;
   let displayedScore = 0;
-  let completeGuardUntil = 0;
 
-  const config = await loadLiveConfig();
+  let config: LiveConfig = DEFAULT_CONFIG;
+  let sim: WasmSimulation;
+  let gpu: WebGPURaytracer;
+  try {
+    const [loadedCfg, loadedSim, loadedGpu] = await Promise.all([
+      loadLiveConfig(),
+      WasmSimulation.load('./game.wasm'),
+      WebGPURaytracer.create(canvas, SCENE_BUFFER_BYTES),
+    ]);
+    config = loadedCfg;
+    sim = loadedSim;
+    gpu = loadedGpu;
+  } catch (err) {
+    reportClientError('boot', err);
+    byId('unsupported-overlay').hidden = false;
+    appShell.hidden = true;
+    return;
+  }
+
+  let sheets: ReturnType<typeof createSheetsController>;
   initErrorReporter({
     apiBaseUrl: config.leaderboard.apiBaseUrl,
     appVersion,
     enabled: config.leaderboard.mode === 'cloudflare',
-    getScreen: () => activeSheet,
+    getScreen: () => sheets?.getActiveSheet() ?? 'boot',
   });
 
   const backend = createBackendClient(config);
-
-  let sim: WasmSimulation;
-  let gpu: WebGPURaytracer;
-  try {
-    sim = await WasmSimulation.load('./game.wasm');
-    gpu = await WebGPURaytracer.create(canvas, SCENE_BUFFER_BYTES);
-  } catch (err) {
-    reportClientError('boot', err);
-    el<HTMLElement>('unsupported-overlay').hidden = false;
-    el<HTMLElement>('app-shell').hidden = true;
-    return;
-  }
-
   let needsRender = true;
   let frameInFlight = false;
   let rafId = 0;
@@ -134,17 +120,12 @@ async function boot(): Promise<void> {
     markDirty();
   };
 
-  gpu.setOnDeviceRecovered(() => {
-    markDirty();
-  });
+  gpu.setOnDeviceRecovered(() => markDirty());
 
   const pwaUpdater = setupPwaUpdateManager(() => {
-    el<HTMLElement>('update-banner').hidden = false;
+    byId('update-banner').hidden = false;
   });
-
-  const installCtrl = setupInstallPrompt(() => {
-    renderMenuSheet();
-  });
+  const installCtrl = setupInstallPrompt(() => sheets.renderMenuSheet());
 
   const getBoardKey = (snap: SimSnapshot): string => {
     if (snap.mode === 'daily') return `daily:${currentDateKey}`;
@@ -152,112 +133,22 @@ async function boot(): Promise<void> {
     return `curated:${snap.levelIndex}`;
   };
 
-  const setSheet = (next: ActiveSheet): void => {
-    activeSheet = next;
-    const sheets: Record<Exclude<ActiveSheet, 'none'>, HTMLElement> = {
-      menu: el('sheet-menu'),
-      settings: el('sheet-settings'),
-      profile: el('sheet-profile'),
-      leaderboard: el('sheet-leaderboard'),
-      feedback: el('sheet-feedback'),
-      complete: el('sheet-complete'),
-    };
-    for (const [key, node] of Object.entries(sheets)) {
-      node.hidden = key !== next;
-    }
-    el<HTMLElement>('hud-bar').hidden = next === 'menu';
-    el<HTMLElement>('hud-actions').hidden = next !== 'none';
-    if (next === 'menu') {
-      renderMenuSheet();
-    }
-  };
-
   const renderHud = (snap: SimSnapshot): void => {
-    const modeLabel =
+    byId('hud-mode').textContent =
       snap.mode === 'daily'
         ? t('hud.daily')
         : snap.mode === 'random'
           ? t('hud.random')
           : t('hud.level', { n: snap.levelIndex + 1 });
-    el<HTMLElement>('hud-mode').textContent = modeLabel;
-    el<HTMLElement>('hud-moves').textContent = t('hud.moves', { moves: snap.moves, par: snap.parMoves });
-    el<HTMLElement>('hud-lit').textContent = t('hud.lit', { lit: snap.litCount, total: snap.totalCells });
-    displayedScore = updateRollingScore(el<HTMLElement>('hud-score'), displayedScore, snap.score);
-    const streakEl = el<HTMLElement>('hud-streak');
+    byId('hud-moves').textContent = t('hud.moves', { moves: snap.moves, par: snap.parMoves });
+    byId('hud-lit').textContent = t('hud.lit', { lit: snap.litCount, total: snap.totalCells });
+    displayedScore = updateRollingScore(byId('hud-score'), displayedScore, snap.score);
+    const streakEl = byId('hud-streak');
     streakEl.textContent = snap.streak > 1 ? t('hud.streak', { streak: snap.streak }) : '';
     streakEl.hidden = snap.streak <= 1;
   };
 
-  const renderMenuSheet = (): void => {
-    const grid = store.campaignCompleted[currentLevelIdx] ? 4 : currentLevelIdx >= 3 ? 4 : 3;
-    el<HTMLElement>('menu-campaign-sub').textContent = t('menu.campaignSub', {
-      pos: currentLevelIdx + 1,
-      total: TOTAL_CAMPAIGN_LEVELS,
-      grid,
-    });
-    const dailyDone = store.dailyCompleted[currentDateKey];
-    el<HTMLElement>('menu-daily-sub').textContent = dailyDone
-      ? t('menu.dailyDone', { score: dailyDone.bestScore })
-      : t('menu.dailySub', { date: currentDateKey });
-
-    const installCard = el<HTMLElement>('menu-install-card');
-    const installHint = el<HTMLElement>('menu-install-hint');
-    const installBtn = el<HTMLButtonElement>('btn-install-pwa');
-    if (isStandalonePwa()) {
-      installCard.hidden = true;
-    } else if (installCtrl.canTriggerNativeInstall()) {
-      installCard.hidden = false;
-      installHint.textContent = '';
-      installBtn.hidden = false;
-    } else if (isIosDevice()) {
-      installCard.hidden = false;
-      installHint.textContent = t('menu.installIos');
-      installBtn.hidden = true;
-    } else if (isMacSafari()) {
-      installCard.hidden = false;
-      installHint.textContent = t('menu.installMac');
-      installBtn.hidden = true;
-    } else {
-      installCard.hidden = true;
-    }
-  };
-
-  const renderSettingsSheet = (): void => {
-    el<HTMLElement>('val-theme').textContent = t(`theme.${store.settings.themeIdx}` as 'theme.0');
-    el<HTMLElement>('val-audio').textContent = store.settings.muted ? t('common.off') : t('common.on');
-    el<HTMLElement>('val-haptics').textContent = store.settings.hapticsEnabled ? t('common.on') : t('common.off');
-    el<HTMLElement>('val-battery').textContent = store.settings.batterySaver ? t('common.on') : t('common.off');
-    el<HTMLElement>('val-solar-auto').textContent = store.settings.solarAuto ? t('common.on') : t('common.off');
-    const slider = el<HTMLInputElement>('input-solar-hour');
-    slider.value = String(Math.round(store.settings.solarHour));
-    slider.disabled = store.settings.solarAuto;
-    el<HTMLElement>('label-solar-hour').textContent = t('settings.solarHour', {
-      hour: Math.round(store.settings.solarAuto ? getLocalSolarHours() : store.settings.solarHour),
-    });
-    el<HTMLSelectElement>('select-language').value = store.settings.language;
-  };
-
-  const openProfileSheet = (): void => {
-    el<HTMLInputElement>('input-display-name').value = store.auth.displayName;
-    el<HTMLElement>('sync-code-display').textContent = '';
-    renderAvatarSwatches(el('avatar-swatches'), store, (color) => {
-      store.auth.avatarColor = color;
-      saveStore(store);
-      openProfileSheet();
-    });
-    setSheet('profile');
-  };
-
-  const openLeaderboardSheet = async (): Promise<void> => {
-    setSheet('leaderboard');
-    const snap = sim.getSnapshot();
-    const boardKey = getBoardKey(snap);
-    const rows = await backend.fetchLeaderboard(store, boardKey);
-    renderLeaderboardRows(el('leaderboard-rows'), rows, store.outbox.length, backend.isCloudflare());
-  };
-
-  const handleCompletion = (snap: SimSnapshot): void => {
-    completeGuardUntil = performance.now() + 400;
+  const recordCompletion = (snap: SimSnapshot): void => {
     if (snap.mode === 'campaign') {
       recordCampaignResult(store, snap.levelIndex, snap.score, snap.stars, snap.moves);
       currentLevelIdx = Math.min(snap.levelIndex + 1, TOTAL_CAMPAIGN_LEVELS - 1);
@@ -265,7 +156,6 @@ async function boot(): Promise<void> {
       recordDailyResult(store, currentDateKey, snap.score, snap.stars, snap.moves);
     }
     saveStore(store);
-
     if (snap.mode !== 'random') {
       void backend.submitScore(store, {
         boardKey: getBoardKey(snap),
@@ -275,16 +165,6 @@ async function boot(): Promise<void> {
         cleanPct: snap.cleanPct,
       });
     }
-
-    el<HTMLElement>('complete-stars').textContent = '★'.repeat(snap.stars) + '☆'.repeat(3 - snap.stars);
-    el<HTMLElement>('complete-score').textContent = t('complete.score', { score: snap.score });
-    el<HTMLElement>('complete-stats').textContent = t('complete.stats', {
-      moves: snap.moves,
-      par: snap.parMoves,
-      streak: snap.maxStreak,
-    });
-    el<HTMLButtonElement>('btn-next-level').hidden = snap.mode !== 'campaign' || snap.levelIndex >= TOTAL_CAMPAIGN_LEVELS - 1;
-    setSheet('complete');
     void pwaUpdater.checkForUpdate(false);
   };
 
@@ -293,10 +173,18 @@ async function boot(): Promise<void> {
     const snap = sim.getSnapshot();
     sound.syncEvents(snap.audio, snap.streak, store.settings.hapticsEnabled);
     renderHud(snap);
-    if (snap.phase === 'complete' && lastHandledPhase !== 'complete') {
+    if (snap.phase === 'complete') {
+      if (!completionRecorded) {
+        completionRecorded = true;
+        recordCompletion(snap);
+      }
+      // Calm admire beat: let the victory shockwave sweep across the board before showing modal
+      if (!completionPresented && (snap.shockProgress >= 0.65 || snap.isSettled)) {
+        completionPresented = true;
+        sheets.showCompleteSheet(snap);
+      }
       lastHandledPhase = 'complete';
-      handleCompletion(snap);
-    } else if (snap.phase !== 'complete') {
+    } else if (lastHandledPhase !== snap.phase) {
       lastHandledPhase = snap.phase;
     }
     return snap;
@@ -304,8 +192,7 @@ async function boot(): Promise<void> {
 
   const renderFrame = (): void => {
     const snap = sim.getSnapshot();
-    const settled = snap.isSettled;
-    gpu.setIdleThrottled(settled && !needsRender);
+    gpu.setIdleThrottled(snap.isSettled && !needsRender);
     gpu.render(sim.getSceneView(), performance.now() * 0.001);
     needsRender = false;
   };
@@ -323,74 +210,82 @@ async function boot(): Promise<void> {
         const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameMs) * 0.001));
         lastFrameMs = now;
         const snap = runSimStep(dt);
-        if (!snap.isSettled || needsRender) {
-          renderFrame();
-        }
-        if (!snap.isSettled || needsRender) {
-          scheduleFrame();
-        } else {
-          gpu.setIdleThrottled(true);
-        }
+        if (!snap.isSettled || needsRender) renderFrame();
+        if (!snap.isSettled || needsRender) scheduleFrame();
+        else gpu.setIdleThrottled(true);
       } finally {
         frameInFlight = false;
       }
     });
   }
 
-  const startCampaign = (idx = currentLevelIdx): void => {
-    currentLevelIdx = Math.max(0, Math.min(TOTAL_CAMPAIGN_LEVELS - 1, idx));
+  const resetRunFlags = (): void => {
     displayedScore = 0;
     lastHandledPhase = 'playing';
+    completionRecorded = false;
+    completionPresented = false;
+  };
+
+  const startCampaign = (idx = currentLevelIdx): void => {
+    currentLevelIdx = Math.max(0, Math.min(TOTAL_CAMPAIGN_LEVELS - 1, idx));
+    resetRunFlags();
     sim.loadLevel(currentLevelIdx);
     applySolarAndTheme();
-    setSheet('none');
+    sheets.setSheet('none');
   };
 
   const startDaily = (dateKeyNum?: number): void => {
-    displayedScore = 0;
-    lastHandledPhase = 'playing';
-    const keyNum = dateKeyNum ?? dateKeyToNumber(currentDateKey);
-    sim.loadDaily(keyNum);
+    resetRunFlags();
+    sim.loadDaily(dateKeyNum ?? dateKeyToNumber(currentDateKey));
     applySolarAndTheme();
-    setSheet('none');
+    sheets.setSheet('none');
   };
 
   const startRandom = (seed = Math.floor(Math.random() * 900_000) + 100): void => {
-    displayedScore = 0;
-    lastHandledPhase = 'playing';
+    resetRunFlags();
     sim.loadRandom(seed);
     applySolarAndTheme();
-    setSheet('none');
+    sheets.setSheet('none');
   };
 
-  const handleTapFeedback = (snap: SimSnapshot): void => {
-    if (snap.lastTapCell < 0) return;
-    const cells = sim.getCells();
-    const cell = cells[snap.lastTapCell];
-    if (!cell) return;
-    const rect = canvas.getBoundingClientRect();
-    const aspect = rect.width / Math.max(1, rect.height);
-    const { screenX, screenY } = projectWorldToScreen(cell.wx, cell.wy, cell.wz, aspect);
-    const label = snap.lastTapDeltaLit > 0 ? `+${snap.lastTapDeltaLit} LIT` : `${snap.lastTapDeltaLit}`;
-    spawnCallout(fxLayer, label, screenX * rect.width, screenY * rect.height, snap.lastTapDeltaLit > 0);
-  };
+  sheets = createSheetsController({
+    appVersion,
+    totalLevels: TOTAL_CAMPAIGN_LEVELS,
+    store,
+    appShell,
+    sound,
+    backend,
+    gpu,
+    installCtrl,
+    getLevelIdx: () => currentLevelIdx,
+    getDateKey: () => currentDateKey,
+    getBoardKey,
+    getSnapshot: () => sim.getSnapshot(),
+    getLocalSolarHours,
+    applySolarAndTheme,
+    startCampaign,
+    startDaily,
+    startRandom,
+  });
 
   boardStage.addEventListener('pointerdown', (e) => {
-    if (activeSheet !== 'none') return;
+    if (sheets.getActiveSheet() !== 'none') return;
     sound.unlock();
-
     const rect = canvas.getBoundingClientRect();
     const u = (e.clientX - rect.left) / Math.max(1, rect.width);
     const v = (e.clientY - rect.top) / Math.max(1, rect.height);
     const aspect = rect.width / Math.max(1, rect.height);
     const hit = unprojectScreenToPlane(u, v, aspect, 0.16);
-    if (!hit) return;
+    if (!hit || !sim.tapWorld(hit.wx, hit.wz)) return;
 
-    if (sim.tapWorld(hit.wx, hit.wz)) {
-      const snap = runSimStep(0);
-      handleTapFeedback(snap);
-      markDirty();
+    const snap = runSimStep(0);
+    const cell = snap.lastTapCell >= 0 ? sim.getCells()[snap.lastTapCell] : undefined;
+    if (cell) {
+      const { screenX, screenY } = projectWorldToScreen(cell.wx, cell.wy, cell.wz, aspect);
+      const label = snap.lastTapDeltaLit > 0 ? `+${snap.lastTapDeltaLit} LIT` : `${snap.lastTapDeltaLit}`;
+      spawnCallout(fxLayer, label, screenX * rect.width, screenY * rect.height, snap.lastTapDeltaLit > 0);
     }
+    markDirty();
   });
 
   window.addEventListener('keydown', (e) => {
@@ -398,18 +293,18 @@ async function boot(): Promise<void> {
       return;
     }
     if (e.key === 'Escape') {
-      setSheet(activeSheet === 'none' ? 'menu' : 'none');
-    } else if (activeSheet === 'none' && (e.key === 'u' || e.key === 'U' || (e.key === 'z' && (e.ctrlKey || e.metaKey)))) {
+      sheets.setSheet(sheets.getActiveSheet() === 'none' ? 'menu' : 'none');
+    } else if (sheets.getActiveSheet() === 'none' && (e.key === 'u' || e.key === 'U' || (e.key === 'z' && (e.ctrlKey || e.metaKey)))) {
       if (sim.undo()) {
         runSimStep(0);
         markDirty();
       }
-    } else if (activeSheet === 'none' && (e.key === 'h' || e.key === 'H')) {
+    } else if (sheets.getActiveSheet() === 'none' && (e.key === 'h' || e.key === 'H')) {
       if (sim.hint() >= 0) {
         runSimStep(0);
         markDirty();
       }
-    } else if (activeSheet === 'none' && (e.key === 'r' || e.key === 'R')) {
+    } else if (sheets.getActiveSheet() === 'none' && (e.key === 'r' || e.key === 'R')) {
       const snap = sim.getSnapshot();
       if (snap.mode === 'daily') startDaily();
       else if (snap.mode === 'random') startRandom(snap.seed);
@@ -421,11 +316,10 @@ async function boot(): Promise<void> {
     gpu.resize(store.settings.batterySaver ? 1.25 : 2.0);
     markDirty();
   });
-
   window.addEventListener('online', () => {
+    backend.resetCircuit();
     void backend.flushOutbox(store);
   });
-
   document.addEventListener('visibilitychange', () => {
     const hidden = document.visibilityState === 'hidden';
     sound.setVisibilityHidden(hidden);
@@ -437,172 +331,42 @@ async function boot(): Promise<void> {
       markDirty();
     }
   });
-
   window.addEventListener('pageshow', () => {
     gpu.resize(store.settings.batterySaver ? 1.25 : 2.0);
     if (store.settings.solarAuto) applySolarAndTheme();
     markDirty();
   });
 
-  // Wire UI Buttons
-  el('btn-play-campaign').addEventListener('click', () => {
-    sound.unlock();
-    startCampaign(currentLevelIdx);
-  });
-  el('btn-play-daily').addEventListener('click', () => {
-    sound.unlock();
-    startDaily();
-  });
-  el('btn-play-random').addEventListener('click', () => {
-    sound.unlock();
-    startRandom();
-  });
-  el('btn-open-settings').addEventListener('click', () => {
-    renderSettingsSheet();
-    setSheet('settings');
-  });
-  el('btn-open-profile').addEventListener('click', openProfileSheet);
-  el('btn-open-ranks').addEventListener('click', () => void openLeaderboardSheet());
-  el('btn-open-feedback').addEventListener('click', () => setSheet('feedback'));
-
-  el('btn-install-pwa').addEventListener('click', () => {
-    void installCtrl.triggerNativeInstall();
-  });
-  el('btn-apply-update').addEventListener('click', () => {
-    void pwaUpdater.applyUpdate();
-  });
-
-  // HUD controls
-  el('btn-hud-menu').addEventListener('click', () => setSheet('menu'));
-  el('btn-hud-undo').addEventListener('click', () => {
+  byId('btn-apply-update').addEventListener('click', () => void pwaUpdater.applyUpdate());
+  byId('btn-hud-menu').addEventListener('click', () => sheets.setSheet('menu'));
+  byId('btn-hud-undo').addEventListener('click', () => {
     sound.unlock();
     if (sim.undo()) {
       runSimStep(0);
       markDirty();
     }
   });
-  el('btn-hud-hint').addEventListener('click', () => {
+  byId('btn-hud-hint').addEventListener('click', () => {
     sound.unlock();
     if (sim.hint() >= 0) {
       runSimStep(0);
       markDirty();
     }
   });
-  el('btn-hud-ranks').addEventListener('click', () => void openLeaderboardSheet());
+  byId('btn-hud-ranks').addEventListener('click', () => void sheets.openLeaderboardSheet());
 
-  // Complete sheet (guard against synthetic touch ghost-click from the winning board tap)
-  el('btn-next-level').addEventListener('click', () => {
-    if (performance.now() < completeGuardUntil) return;
-    startCampaign(currentLevelIdx);
-  });
-  el('btn-replay-level').addEventListener('click', () => {
-    if (performance.now() < completeGuardUntil) return;
-    const snap = sim.getSnapshot();
-    if (snap.mode === 'daily') startDaily();
-    else if (snap.mode === 'random') startRandom(snap.seed);
-    else startCampaign(snap.levelIndex);
-  });
-  el('btn-complete-menu').addEventListener('click', () => {
-    if (performance.now() < completeGuardUntil) return;
-    setSheet('menu');
-  });
-
-  // Settings sheet
-  el('btn-close-settings').addEventListener('click', () => setSheet('menu'));
-  el('btn-toggle-theme').addEventListener('click', () => {
-    store.settings.themeIdx = (store.settings.themeIdx + 1) % 4;
-    saveStore(store);
-    applySolarAndTheme();
-    renderSettingsSheet();
-  });
-  el('btn-toggle-audio').addEventListener('click', () => {
-    store.settings.muted = !store.settings.muted;
-    sound.setMuted(store.settings.muted);
-    saveStore(store);
-    renderSettingsSheet();
-  });
-  el('btn-toggle-haptics').addEventListener('click', () => {
-    store.settings.hapticsEnabled = !store.settings.hapticsEnabled;
-    appShell.dataset.haptics = store.settings.hapticsEnabled ? 'on' : 'off';
-    saveStore(store);
-    renderSettingsSheet();
-  });
-  el('btn-toggle-battery').addEventListener('click', () => {
-    store.settings.batterySaver = !store.settings.batterySaver;
-    saveStore(store);
-    applySolarAndTheme();
-    renderSettingsSheet();
-  });
-  el('btn-toggle-solar-auto').addEventListener('click', () => {
-    store.settings.solarAuto = !store.settings.solarAuto;
-    saveStore(store);
-    applySolarAndTheme();
-    renderSettingsSheet();
-  });
-  el<HTMLInputElement>('input-solar-hour').addEventListener('input', (e) => {
-    store.settings.solarHour = Number((e.target as HTMLInputElement).value);
-    saveStore(store);
-    applySolarAndTheme();
-    renderSettingsSheet();
-  });
-  el<HTMLSelectElement>('select-language').addEventListener('change', (e) => {
-    store.settings.language = (e.target as HTMLSelectElement).value as AppStore['settings']['language'];
-    setLanguagePref(store.settings.language);
-    document.documentElement.lang = getLocale();
-    saveStore(store);
-    renderSettingsSheet();
-  });
-
-  // Profile sheet
-  el('btn-close-profile').addEventListener('click', () => setSheet('menu'));
-  el('btn-save-profile').addEventListener('click', async () => {
-    const name = el<HTMLInputElement>('input-display-name').value;
-    await backend.updateProfile(store, name, store.auth.avatarColor);
-    setSheet('menu');
-  });
-  el('btn-gen-sync').addEventListener('click', async () => {
-    const res = await backend.createSyncCode(store);
-    el<HTMLElement>('sync-code-display').textContent = res ? res.code : 'Offline / Mock mode';
-  });
-  el('btn-redeem-sync').addEventListener('click', async () => {
-    const code = el<HTMLInputElement>('input-sync-code').value;
-    const ok = await backend.redeemSyncCode(store, code);
-    if (ok) openProfileSheet();
-  });
-
-  // Leaderboard & Feedback
-  el('btn-close-leaderboard').addEventListener('click', () => setSheet('menu'));
-  el('btn-close-feedback').addEventListener('click', () => setSheet('menu'));
-  el('btn-send-feedback').addEventListener('click', async () => {
-    const cat = el<HTMLSelectElement>('select-feedback-cat').value as 'bug' | 'idea' | 'feedback';
-    const msg = el<HTMLTextAreaElement>('input-feedback-msg').value.trim();
-    if (!msg) return;
-    await backend.submitFeedback(store, cat, msg, {
-      appVersion,
-      renderer: gpu.getDiagnostics(),
-      audio: sound.getDiagnostics(),
-    });
-    el<HTMLTextAreaElement>('input-feedback-msg').value = '';
-    el<HTMLElement>('feedback-status').textContent = t('feedback.sent');
-  });
-
-  // Install autonomous test bridge
   installTestBridge({
     version: appVersion,
     getSnapshot: () => sim.getSnapshot(),
     getCells: () => sim.getCells(),
-    getScreen: () => activeSheet,
+    getScreen: () => sheets.getActiveSheet(),
     getRendererDiagnostics: () => gpu.getDiagnostics(),
     getAudioDiagnostics: () => sound.getDiagnostics(),
     async stepTicks(ticks: number): Promise<SimSnapshot> {
-      while (frameInFlight) {
-        await new Promise((r) => setTimeout(r, 8));
-      }
+      while (frameInFlight) await new Promise((r) => setTimeout(r, 8));
       frameInFlight = true;
       try {
-        for (let i = 0; i < ticks; i++) {
-          runSimStep(1 / 60);
-        }
+        for (let i = 0; i < ticks; i++) runSimStep(1 / 60);
         renderFrame();
         await gpu.flush();
         return sim.getSnapshot();
@@ -650,28 +414,27 @@ async function boot(): Promise<void> {
       pwaUpdater.simulateUpdateAvailable();
     },
     openSheet(name): void {
-      if (name === 'settings') renderSettingsSheet();
+      if (name === 'settings') sheets.renderSettingsSheet();
       if (name === 'profile') {
-        openProfileSheet();
+        sheets.openProfileSheet();
         return;
       }
       if (name === 'leaderboard') {
-        void openLeaderboardSheet();
+        void sheets.openLeaderboardSheet();
         return;
       }
-      setSheet(name);
+      sheets.setSheet(name);
     },
   });
 
-  // Initial state & trusted clock sync
   applySolarAndTheme();
-  setSheet('menu');
+  sheets.setSheet('menu');
   renderFrame();
 
   if (config.leaderboard.mode === 'cloudflare' && config.leaderboard.apiBaseUrl) {
     void resolveTrustedDateKey(config.leaderboard.apiBaseUrl, config.leaderboard.requestTimeoutMs).then((key) => {
       currentDateKey = key;
-      if (activeSheet === 'menu') renderMenuSheet();
+      if (sheets.getActiveSheet() === 'menu') sheets.renderMenuSheet();
     });
     void backend.flushOutbox(store);
   }

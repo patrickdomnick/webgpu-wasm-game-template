@@ -62,6 +62,7 @@ const (
 	StSeedLo          = 25
 	StSeedHi          = 26
 	StCleanPct        = 27
+	StShockProgress   = 28
 )
 
 type undoEntry struct {

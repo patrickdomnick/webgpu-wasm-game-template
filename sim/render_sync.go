@@ -169,4 +169,5 @@ func (e *Engine) renderSync() {
 	e.State[StSeedLo] = float32(e.seed & 0xFFFF)
 	e.State[StSeedHi] = float32((e.seed >> 16) & 0xFFFF)
 	e.State[StCleanPct] = float32(cleanPct)
+	e.State[StShockProgress] = e.shockProgress
 }

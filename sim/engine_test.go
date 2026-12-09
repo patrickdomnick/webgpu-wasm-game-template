@@ -1,6 +1,11 @@
 package sim
 
-import "testing"
+import (
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+)
 
 func TestCuratedLevelsAreSolvableWithExactPar(t *testing.T) {
 	for i, lvl := range CuratedLevels {
@@ -39,8 +44,8 @@ func TestCuratedLevelsAreSolvableWithExactPar(t *testing.T) {
 
 func TestDailyDeterminismAndRandomSolvability(t *testing.T) {
 	var a, b Engine
-	a.LoadDaily(20261209)
-	b.LoadDaily(20261209)
+	a.LoadDaily(20260115)
+	b.LoadDaily(20260115)
 	if a.boardMask != b.boardMask || a.parMoves != b.parMoves {
 		t.Fatalf("LoadDaily not deterministic: (%x,%d) vs (%x,%d)", a.boardMask, a.parMoves, b.boardMask, b.parMoves)
 	}
@@ -116,5 +121,23 @@ func TestHintGlowSettlesToIdle(t *testing.T) {
 	hintGlowOff := SceneHeaderFloats + PaletteFloats + hint*CellSceneFloats + 6
 	if eng.Scene[hintGlowOff] < 0.4 {
 		t.Fatalf("expected steady hint glow after settling, got %f", eng.Scene[hintGlowOff])
+	}
+}
+
+func TestSeedBoundsSqlParity(t *testing.T) {
+	raw, err := os.ReadFile("../workers/api/seed-bounds.sql")
+	if err != nil {
+		t.Fatalf("failed to read seed-bounds.sql: %v", err)
+	}
+	sql := string(raw)
+	for i, lvl := range CuratedLevels {
+		var eng Engine
+		eng.LoadCuratedLevel(i)
+		par := int(eng.State[StParMoves])
+		maxScore := MaxScoreForPar(lvl.GridSide, par)
+		expected := fmt.Sprintf("('curated:%d', %d, %d, %d)", i, lvl.GridSide*lvl.GridSide, par, maxScore)
+		if !strings.Contains(sql, expected) {
+			t.Fatalf("seed-bounds.sql out of sync for curated:%d; expected %s", i, expected)
+		}
 	}
 }

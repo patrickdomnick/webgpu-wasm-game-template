@@ -17,14 +17,14 @@ One line per area: what owns what. For large files, `grep -n` for the symbol you
 - `webgpu.ts` — adapter/device setup, `createRenderPipelineAsync`, dynamic DPR scaling, `device.lost` recovery.
 
 ## App shell — `src/`
-- `main.ts` (**big**, ~670 lines — grep, don't read whole) — boot, `SCENE_BUFFER_BYTES`, 0-FPS idle `rAF` loop, pointer/keyboard input, sheet orchestration.
+- `main.ts` — parallel boot, `SCENE_BUFFER_BYTES`, 0-FPS idle `rAF` loop, pointer/keyboard input, test bridge.
 - `wasmBridge.ts` — streaming WASM loader and typed `SimSnapshot` / `CellTelemetry` views.
 - `camera.ts` — adaptive pinhole raycast matching `raytrace.wgsl` (`unprojectScreenToPlane`, `projectWorldToScreen`).
 - `audio/soundscape.ts` — zero-asset procedural Web Audio + iOS `audioSession` + `'interrupted'` recovery + `navigator.vibrate`.
 - `store.ts` — `localStorage` persistence with migrations, settings, auth state, offline score outbox.
 - `backend.ts` — mock/Cloudflare API client with `X-Request-Id` tracing, Sync Codes, outbox flush.
 - `config.ts`, `clock.ts`, `i18n.ts`, `pwa.ts`, `errorReporter.ts`, `testBridge.ts`.
-- `ui/fx.ts`, `ui/sheets.ts` — DOM-only floating callouts, rolling score, leaderboard & swatch rendering.
+- `ui/fx.ts`, `ui/sheets.ts` — DOM-only floating callouts, rolling score, Menu/Settings/Profile/Leaderboard/Feedback/Complete sheet controllers.
 
 ## Backend — `workers/api/`
 - `src/index.ts` — Cloudflare Worker API routes, `X-Request-Id` tracing, SHA-256 auth/sync codes, bounds check, crash/feedback intake.

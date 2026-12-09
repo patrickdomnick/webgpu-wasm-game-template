@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"github.com/patrickdomnick/webgpu-wasm-game-template/sim"
+	"prism-pulse/sim"
 )
 
 func main() {

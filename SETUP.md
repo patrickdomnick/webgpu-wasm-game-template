@@ -10,10 +10,10 @@ Use this checklist right after clicking **Use this template** on GitHub (or ask 
 | :--- | :--- | :--- |
 | App Name | `Prism Pulse` | `index.html`, `public/manifest.webmanifest`, `src/i18n.ts`, `README.md` |
 | Package / Repo Slug | `prism-pulse` | `package.json`, `public/sw.js` (`prism-pulse-v0.1.0`), `src/store.ts` (`prism-pulse-store-v1`) |
-| Go Module Path | `github.com/patrickdomnick/webgpu-wasm-game-template/sim` | `sim/go.mod`, `sim/cmd/wasm/main.go`, `sim/cmd/export-bounds/main.go` |
+| Go Module Path | `prism-pulse/sim` | `sim/go.mod`, `sim/cmd/wasm/main.go`, `sim/cmd/export-bounds/main.go` |
 | Sync Code Prefix | `PP-` (`PP-XXXX-XX`) | `workers/api/src/index.ts`, `src/i18n.ts`, `index.html`, `tests/unit/worker-api.test.mjs` |
-| Worker & D1 Names | `prism-pulse-api`, `prism-pulse-db` | `workers/api/wrangler.toml`, `workers/api/package.json`, `.github/workflows/deploy-worker.yml`, `.env.example` |
-| Security & Docs URLs | Template GitHub URLs | `SECURITY.md`, `docs/release.md` |
+| Worker & D1 Names | `prism-pulse-api`, `prism-pulse-db` | `workers/api/wrangler.toml`, `workers/api/package.json`, `.env.example` |
+| Copyright & URLs | `<Your Name>` / Repo URLs | `LICENSE`, `SECURITY.md`, `docs/release.md` |
 
 After renaming, run `pnpm verify` to verify every contract, unit test, WASM build, and WebGPU E2E test passes.
 
