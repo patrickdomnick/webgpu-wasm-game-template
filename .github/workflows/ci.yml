@@ -1,0 +1,94 @@
+name: CI (Pull Request Gate)
+
+on:
+  pull_request:
+    branches: ['main']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: 'ci-pr-${{ github.ref }}'
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify Contracts, Go Sim, Worker SQLite, WASM & Vite Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Validate Conventional Commit PR title
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: node scripts/check-conventional-commit.mjs "$PR_TITLE"
+
+      - name: Cache pinned Go & TinyGo toolchains
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/toolchains
+          key: toolchains-${{ runner.os }}-${{ hashFiles('scripts/setup-env.sh') }}
+
+      - name: Install pinned Go, TinyGo, and root + Worker dependencies
+        run: |
+          bash scripts/setup-env.sh
+          echo "$HOME/.local/toolchains/tinygo/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/toolchains/go/bin" >> "$GITHUB_PATH"
+          pnpm --dir workers/api install --frozen-lockfile
+
+      - name: Run fail-fast contract guard
+        run: pnpm check:contracts
+
+      - name: Run Go simulation unit tests
+        run: pnpm test:go
+
+      - name: Run unit & real SQLite Worker integration tests
+        run: pnpm test:unit
+
+      - name: Typecheck Cloudflare Worker
+        run: pnpm --dir workers/api run typecheck
+
+      - name: Build TinyGo WebAssembly module
+        run: pnpm build:wasm
+
+      - name: Typecheck & Vite production build
+        run: pnpm typecheck && pnpm exec vite build
+
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install Playwright Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Install Playwright system dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: pnpm exec playwright install-deps chromium
+
+      - name: Run headless E2E playtest (SwiftShader WebGPU)
+        run: pnpm test:e2e --trace off
+
+      - name: Upload playtest screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playtest-screenshots
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7

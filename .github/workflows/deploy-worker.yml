@@ -1,0 +1,122 @@
+name: Deploy Backend Worker (Cloudflare)
+
+on:
+  push:
+    branches: ['main']
+    paths:
+      - 'workers/api/**'
+      - '.github/workflows/deploy-worker.yml'
+  workflow_dispatch:
+    inputs:
+      force_seed_bounds:
+        description: 'Force re-execution of workers/api/seed-bounds.sql'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: 'backend-worker'
+  cancel-in-progress: false
+
+jobs:
+  verify-and-deploy:
+    name: Test, Migrate D1 & Deploy Cloudflare Worker
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Install root & Worker dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --dir workers/api install --frozen-lockfile
+
+      - name: Run contract guard, Worker typecheck & SQLite tests
+        run: |
+          pnpm check:contracts
+          pnpm --dir workers/api run typecheck
+          pnpm test:unit
+
+      - name: Check Cloudflare deploy credentials
+        id: cf-check
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CF_TOKEN" ] || [ -z "$CF_ACCOUNT" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping remote Cloudflare deploy — add CLOUDFLARE_API_TOKEN & CLOUDFLARE_ACCOUNT_ID secrets when ready."
+          elif grep -q '00000000-0000-0000-0000-000000000000' workers/api/wrangler.toml; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping remote Cloudflare deploy — replace placeholder database_id in workers/api/wrangler.toml first."
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Detect changed D1 seed files
+        id: seed-check
+        if: steps.cf-check.outputs.configured == 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+          FORCE_BOUNDS: ${{ inputs.force_seed_bounds }}
+        run: |
+          BOUNDS_CHANGED="false"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$FORCE_BOUNDS" = "true" ]; then
+            BOUNDS_CHANGED="true"
+          elif [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+            if git diff --name-only "$BEFORE_SHA" "$AFTER_SHA" | grep -qx 'workers/api/seed-bounds.sql'; then
+              BOUNDS_CHANGED="true"
+            fi
+          fi
+          echo "bounds_changed=$BOUNDS_CHANGED" >> "$GITHUB_OUTPUT"
+
+      - name: Apply D1 SQL migrations & sync changed seeds
+        if: steps.cf-check.outputs.configured == 'true'
+        working-directory: workers/api
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          BOUNDS_CHANGED: ${{ steps.seed-check.outputs.bounds_changed }}
+        run: |
+          pnpm exec wrangler d1 migrations apply prism-pulse-db --remote -y
+          if [ "$BOUNDS_CHANGED" = "true" ]; then
+            pnpm exec wrangler d1 execute prism-pulse-db --remote --file=seed-bounds.sql -y
+          fi
+
+      - name: Deploy Worker to Cloudflare Edge
+        if: steps.cf-check.outputs.configured == 'true'
+        working-directory: workers/api
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: pnpm exec wrangler deploy
+
+      - name: Post-deploy live /api/health smoke check
+        if: steps.cf-check.outputs.configured == 'true'
+        env:
+          API_URL_VAR: ${{ vars.API_BASE_URL }}
+        run: |
+          API_URL="${API_URL_VAR:-$(node -e "const c = JSON.parse(require('fs').readFileSync('public/config.json','utf8')); console.log(c.leaderboard?.apiBaseUrl || '');")}"
+          if [ -z "$API_URL" ]; then
+            echo "::notice::No API_BASE_URL set — skipping live smoke check."
+            exit 0
+          fi
+          BODY=$(curl -sf --max-time 10 "${API_URL%/}/api/health")
+          echo "Health response: $BODY"
+          echo "$BODY" | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); if (!d.ok || d.db !== 'ok') process.exit(1);"

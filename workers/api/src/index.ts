@@ -1,0 +1,483 @@
+export interface Env {
+  DB: D1Database;
+  ALLOWED_ORIGINS?: string;
+  APP_VERSION?: string;
+}
+
+const BOARD_KEY_RE = /^(?:curated:[0-4]|daily:20[2-9][0-9](?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01]))$/;
+const AVATAR_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const SYNC_CODE_RE = /^PP-[A-Z2-9]{4}-[A-Z2-9]{2}$/;
+const REQUEST_ID_RE = /^[A-Za-z0-9._-]{8,64}$/;
+const SYNC_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const DAILY_MAX_SCORE_CEILING = 5500;
+const LINK_CODE_TTL_MS = 15 * 60 * 1000;
+const SUBMIT_COOLDOWN_MS = 1200;
+
+function logEvent(level: 'info' | 'warn' | 'error', event: string, requestId: string, fields: Record<string, unknown> = {}): void {
+  const payload = JSON.stringify({ level, event, requestId, ts: Date.now(), ...fields });
+  if (level === 'error') console.error(payload);
+  else if (level === 'warn') console.warn(payload);
+  else console.log(payload);
+}
+
+function resolveRequestId(request: Request): string {
+  const incoming = request.headers.get('X-Request-Id')?.trim() ?? '';
+  if (REQUEST_ID_RE.test(incoming)) return incoming;
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function buildCorsHeaders(request: Request, env: Env, requestId: string): Record<string, string> {
+  const origin = request.headers.get('Origin') ?? '';
+  const allowed = (env.ALLOWED_ORIGINS ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const allowOrigin = origin && (allowed.includes('*') || allowed.includes(origin)) ? origin : allowed[0] ?? '*';
+  return {
+    'Access-Control-Allow-Origin': allowOrigin,
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Request-Id',
+    'Access-Control-Expose-Headers': 'X-Request-Id',
+    'Vary': 'Origin',
+    'X-Request-Id': requestId,
+  };
+}
+
+function jsonResponse(data: unknown, status: number, cors: Record<string, string>): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      ...cors,
+    },
+  });
+}
+
+async function sha256Hex(input: string): Promise<string> {
+  const bytes = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function randomHex(byteCount: number): string {
+  const bytes = new Uint8Array(byteCount);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function generateSyncCode(): string {
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  const pick = (i: number) => SYNC_ALPHABET[bytes[i] % SYNC_ALPHABET.length];
+  return `PP-${pick(0)}${pick(1)}${pick(2)}${pick(3)}-${pick(4)}${pick(5)}`;
+}
+
+function sanitizeDisplayName(raw: unknown): string {
+  if (typeof raw !== 'string') return 'Player';
+  const cleaned = raw.replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 24);
+  return cleaned || 'Player';
+}
+
+function sanitizeAvatarColor(raw: unknown): string {
+  if (typeof raw === 'string' && AVATAR_COLOR_RE.test(raw.trim())) {
+    return raw.trim();
+  }
+  return '#38bdf8';
+}
+
+async function readJsonBody(request: Request): Promise<Record<string, unknown> | null> {
+  try {
+    const parsed = await request.json();
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function authenticateRequest(
+  request: Request,
+  env: Env,
+  nowMs: number,
+): Promise<{ userId: string; displayName: string; avatarColor: string; lastSubmitMs: number } | null> {
+  const auth = request.headers.get('Authorization') ?? '';
+  if (!auth.startsWith('Bearer ')) return null;
+  const token = auth.slice('Bearer '.length).trim();
+  if (token.length < 16) return null;
+
+  const tokenHash = await sha256Hex(token);
+  const row = await env.DB.prepare(
+    `SELECT u.user_id, u.display_name, u.avatar_color, u.last_submit_ms
+     FROM device_tokens dt
+     JOIN users u ON u.user_id = dt.user_id
+     WHERE dt.token_hash = ?1`,
+  )
+    .bind(tokenHash)
+    .first<{ user_id: string; display_name: string; avatar_color: string; last_submit_ms: number }>();
+
+  if (!row) return null;
+
+  await env.DB.prepare('UPDATE device_tokens SET last_seen_at = ?1 WHERE token_hash = ?2')
+    .bind(nowMs, tokenHash)
+    .run();
+
+  return {
+    userId: row.user_id,
+    displayName: row.display_name,
+    avatarColor: row.avatar_color,
+    lastSubmitMs: row.last_submit_ms,
+  };
+}
+
+function formatUtcDateKey(nowMs: number): string {
+  return new Date(nowMs).toISOString().slice(0, 10).replaceAll('-', '');
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const requestId = resolveRequestId(request);
+    const cors = buildCorsHeaders(request, env, requestId);
+
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: cors });
+    }
+
+    const url = new URL(request.url);
+    const pathname = url.pathname;
+    const nowMs = Date.now();
+
+    try {
+      if (request.method === 'GET' && pathname === '/api/health') {
+        const row = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM level_bounds').first<{ cnt: number }>();
+        const boundsCount = Number(row?.cnt ?? 0);
+        return jsonResponse(
+          {
+            ok: true,
+            db: 'ok',
+            boundsCount,
+            version: env.APP_VERSION ?? '0.1.0',
+            requestId,
+          },
+          200,
+          cors,
+        );
+      }
+
+      if (request.method === 'GET' && pathname === '/api/time') {
+        return jsonResponse(
+          {
+            nowMs,
+            dateKey: formatUtcDateKey(nowMs),
+            requestId,
+          },
+          200,
+          cors,
+        );
+      }
+
+      if (request.method === 'POST' && pathname === '/api/auth/register') {
+        const body = (await readJsonBody(request)) ?? {};
+        const userId = `u_${randomHex(12)}`;
+        const token = randomHex(32);
+        const tokenHash = await sha256Hex(token);
+        const displayName = sanitizeDisplayName(body.displayName);
+        const avatarColor = sanitizeAvatarColor(body.avatarColor);
+        const platform = typeof body.platform === 'string' ? body.platform.slice(0, 32) : 'web';
+
+        await env.DB.prepare(
+          `INSERT INTO users (user_id, display_name, avatar_color, last_submit_ms, created_at, updated_at)
+           VALUES (?1, ?2, ?3, 0, ?4, ?4)`,
+        )
+          .bind(userId, displayName, avatarColor, nowMs)
+          .run();
+
+        await env.DB.prepare(
+          `INSERT INTO device_tokens (token_hash, user_id, platform, created_at, last_seen_at)
+           VALUES (?1, ?2, ?3, ?4, ?4)`,
+        )
+          .bind(tokenHash, userId, platform, nowMs)
+          .run();
+
+        logEvent('info', 'user_registered', requestId, { userId, platform });
+        return jsonResponse({ userId, token, displayName, avatarColor, requestId }, 201, cors);
+      }
+
+      if (request.method === 'POST' && pathname === '/api/auth/profile') {
+        const user = await authenticateRequest(request, env, nowMs);
+        if (!user) return jsonResponse({ error: 'unauthorized', requestId }, 401, cors);
+        const body = await readJsonBody(request);
+        if (!body) return jsonResponse({ error: 'invalid_json', requestId }, 400, cors);
+
+        const displayName = sanitizeDisplayName(body.displayName);
+        const avatarColor = sanitizeAvatarColor(body.avatarColor);
+        await env.DB.prepare('UPDATE users SET display_name = ?1, avatar_color = ?2, updated_at = ?3 WHERE user_id = ?4')
+          .bind(displayName, avatarColor, nowMs, user.userId)
+          .run();
+
+        return jsonResponse({ ok: true, displayName, avatarColor, requestId }, 200, cors);
+      }
+
+      if (request.method === 'POST' && pathname === '/api/auth/link-code') {
+        const user = await authenticateRequest(request, env, nowMs);
+        if (!user) return jsonResponse({ error: 'unauthorized', requestId }, 401, cors);
+
+        const code = generateSyncCode();
+        const codeHash = await sha256Hex(code);
+        const expiresAt = nowMs + LINK_CODE_TTL_MS;
+
+        await env.DB.prepare(
+          `INSERT INTO link_codes (code_hash, user_id, expires_at, used_at, created_at)
+           VALUES (?1, ?2, ?3, NULL, ?4)`,
+        )
+          .bind(codeHash, user.userId, expiresAt, nowMs)
+          .run();
+
+        return jsonResponse({ code, expiresAt, requestId }, 201, cors);
+      }
+
+      if (request.method === 'POST' && pathname === '/api/auth/redeem') {
+        const body = await readJsonBody(request);
+        const rawCode = typeof body?.code === 'string' ? body.code.trim().toUpperCase() : '';
+        if (!SYNC_CODE_RE.test(rawCode)) {
+          return jsonResponse({ error: 'invalid_code_format', requestId }, 400, cors);
+        }
+
+        const codeHash = await sha256Hex(rawCode);
+        const link = await env.DB.prepare(
+          `SELECT lc.user_id, lc.expires_at, lc.used_at, u.display_name, u.avatar_color
+           FROM link_codes lc
+           JOIN users u ON u.user_id = lc.user_id
+           WHERE lc.code_hash = ?1`,
+        )
+          .bind(codeHash)
+          .first<{ user_id: string; expires_at: number; used_at: number | null; display_name: string; avatar_color: string }>();
+
+        if (!link || link.used_at !== null || link.expires_at < nowMs) {
+          return jsonResponse({ error: 'code_expired_or_used', requestId }, 400, cors);
+        }
+
+        const claim = await env.DB.prepare('UPDATE link_codes SET used_at = ?1 WHERE code_hash = ?2 AND used_at IS NULL')
+          .bind(nowMs, codeHash)
+          .run();
+        if (!claim.meta?.changes) {
+          return jsonResponse({ error: 'code_already_claimed', requestId }, 409, cors);
+        }
+
+        const token = randomHex(32);
+        const tokenHash = await sha256Hex(token);
+        const platform = typeof body?.platform === 'string' ? body.platform.slice(0, 32) : 'web';
+        await env.DB.prepare(
+          `INSERT INTO device_tokens (token_hash, user_id, platform, created_at, last_seen_at)
+           VALUES (?1, ?2, ?3, ?4, ?4)`,
+        )
+          .bind(tokenHash, link.user_id, platform, nowMs)
+          .run();
+
+        return jsonResponse(
+          {
+            userId: link.user_id,
+            token,
+            displayName: link.display_name,
+            avatarColor: link.avatar_color,
+            requestId,
+          },
+          200,
+          cors,
+        );
+      }
+
+      if (request.method === 'POST' && pathname === '/api/scores') {
+        const user = await authenticateRequest(request, env, nowMs);
+        if (!user) return jsonResponse({ error: 'unauthorized', requestId }, 401, cors);
+        if (nowMs - user.lastSubmitMs < SUBMIT_COOLDOWN_MS) {
+          logEvent('warn', 'rate_limited', requestId, { userId: user.userId });
+          return jsonResponse({ error: 'rate_limited', requestId }, 429, cors);
+        }
+
+        const body = await readJsonBody(request);
+        if (!body) return jsonResponse({ error: 'invalid_json', requestId }, 400, cors);
+
+        const boardKey = typeof body.boardKey === 'string' ? body.boardKey.trim() : '';
+        if (!BOARD_KEY_RE.test(boardKey)) {
+          return jsonResponse({ error: 'invalid_board_key', requestId }, 400, cors);
+        }
+
+        const score = Math.trunc(Number(body.score));
+        const stars = Math.trunc(Number(body.stars));
+        const maxStreak = Math.trunc(Number(body.maxStreak ?? 0));
+        const cleanPct = Math.trunc(Number(body.cleanPct ?? 100));
+
+        if (!Number.isFinite(score) || score < 0 || stars < 1 || stars > 3 || maxStreak < 0 || maxStreak > 64 || cleanPct < 0 || cleanPct > 100) {
+          return jsonResponse({ error: 'invalid_score_fields', requestId }, 400, cors);
+        }
+
+        let maxAllowed = DAILY_MAX_SCORE_CEILING;
+        if (boardKey.startsWith('curated:')) {
+          const bound = await env.DB.prepare('SELECT max_score FROM level_bounds WHERE board_key = ?1')
+            .bind(boardKey)
+            .first<{ max_score: number }>();
+          if (!bound) {
+            return jsonResponse({ error: 'unknown_board', requestId }, 404, cors);
+          }
+          maxAllowed = bound.max_score;
+        }
+
+        if (score > maxAllowed) {
+          logEvent('warn', 'score_rejected', requestId, { userId: user.userId, boardKey, score, maxAllowed });
+          return jsonResponse({ error: 'score_exceeds_bound', requestId }, 400, cors);
+        }
+
+        await env.DB.prepare('UPDATE users SET last_submit_ms = ?1, updated_at = ?1 WHERE user_id = ?2')
+          .bind(nowMs, user.userId)
+          .run();
+
+        await env.DB.prepare(
+          `INSERT INTO scores (board_key, user_id, score, stars, max_streak, clean_pct, updated_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+           ON CONFLICT (board_key, user_id) DO UPDATE SET
+             score = MAX(scores.score, excluded.score),
+             stars = MAX(scores.stars, excluded.stars),
+             max_streak = MAX(scores.max_streak, excluded.max_streak),
+             clean_pct = MAX(scores.clean_pct, excluded.clean_pct),
+             updated_at = CASE WHEN excluded.score > scores.score THEN excluded.updated_at ELSE scores.updated_at END`,
+        )
+          .bind(boardKey, user.userId, score, stars, maxStreak, cleanPct, nowMs)
+          .run();
+
+        return jsonResponse({ ok: true, boardKey, score, requestId }, 200, cors);
+      }
+
+      if (request.method === 'GET' && pathname === '/api/leaderboard') {
+        const boardKey = url.searchParams.get('board')?.trim() ?? '';
+        if (!BOARD_KEY_RE.test(boardKey)) {
+          return jsonResponse({ error: 'invalid_board_key', requestId }, 400, cors);
+        }
+
+        const result = await env.DB.prepare(
+          `SELECT s.user_id, u.display_name, u.avatar_color, s.score, s.stars, s.max_streak, s.clean_pct
+           FROM scores s
+           JOIN users u ON u.user_id = s.user_id
+           WHERE s.board_key = ?1
+           ORDER BY s.score DESC, s.stars DESC, s.max_streak DESC, s.updated_at ASC
+           LIMIT 50`,
+        )
+          .bind(boardKey)
+          .all<{
+            user_id: string;
+            display_name: string;
+            avatar_color: string;
+            score: number;
+            stars: number;
+            max_streak: number;
+            clean_pct: number;
+          }>();
+
+        const entries = (result.results ?? []).map((r, idx) => ({
+          rank: idx + 1,
+          userId: r.user_id,
+          displayName: r.display_name,
+          avatarColor: r.avatar_color,
+          score: r.score,
+          stars: r.stars,
+          maxStreak: r.max_streak,
+          cleanPct: r.clean_pct,
+        }));
+
+        return jsonResponse({ boardKey, entries, requestId }, 200, cors);
+      }
+
+      if (request.method === 'POST' && pathname === '/api/feedback') {
+        const body = await readJsonBody(request);
+        if (!body) return jsonResponse({ error: 'invalid_json', requestId }, 400, cors);
+
+        const user = await authenticateRequest(request, env, nowMs);
+        const category = body.category === 'bug' || body.category === 'idea' ? body.category : 'feedback';
+        const message = typeof body.message === 'string' ? body.message.trim().slice(0, 1200) : '';
+        if (message.length < 3) {
+          return jsonResponse({ error: 'message_too_short', requestId }, 400, cors);
+        }
+
+        const clientIp = request.headers.get('CF-Connecting-IP') ?? 'unknown';
+        const clientHash = (await sha256Hex(`${clientIp}:${user?.userId ?? ''}`)).slice(0, 24);
+        const id = `fb_${randomHex(10)}`;
+        const displayName = sanitizeDisplayName(body.displayName ?? user?.displayName ?? 'Player');
+        const platform = typeof body.platform === 'string' ? body.platform.slice(0, 32) : 'web';
+        const ua = (request.headers.get('User-Agent') ?? '').slice(0, 240);
+        const diagnostics = JSON.stringify({
+          ...(typeof body.diagnostics === 'object' && body.diagnostics ? body.diagnostics : {}),
+          requestId,
+        }).slice(0, 4000);
+
+        await env.DB.prepare(
+          `INSERT INTO feedback_reports
+           (id, user_id, client_hash, category, message, display_name, app_version, platform, user_agent, diagnostics_json, status, created_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11)`,
+        )
+          .bind(
+            id,
+            user?.userId ?? null,
+            clientHash,
+            category,
+            message,
+            displayName,
+            env.APP_VERSION ?? '0.1.0',
+            platform,
+            ua,
+            diagnostics,
+            nowMs,
+          )
+          .run();
+
+        return jsonResponse({ ok: true, id, requestId }, 201, cors);
+      }
+
+      if (request.method === 'POST' && pathname === '/api/client-error') {
+        const body = await readJsonBody(request);
+        if (!body) return jsonResponse({ error: 'invalid_json', requestId }, 400, cors);
+
+        const kind = typeof body.kind === 'string' ? body.kind.slice(0, 32) : 'error';
+        const message = typeof body.message === 'string' ? body.message.trim().slice(0, 600) : '';
+        if (!message) return jsonResponse({ error: 'missing_message', requestId }, 400, cors);
+
+        const stack = typeof body.stack === 'string' ? body.stack.slice(0, 2000) : '';
+        const appVersion = typeof body.appVersion === 'string' ? body.appVersion.slice(0, 32) : '';
+        const platform = typeof body.platform === 'string' ? body.platform.slice(0, 32) : 'web';
+        const screen = typeof body.screen === 'string' ? body.screen.slice(0, 32) : 'unknown';
+        const ua = (request.headers.get('User-Agent') ?? '').slice(0, 240);
+        const fp = (await sha256Hex(`${kind}|${message.slice(0, 140)}|${stack.split('\n')[0] ?? ''}`)).slice(0, 32);
+
+        await env.DB.prepare(
+          `INSERT INTO client_errors
+           (fingerprint, kind, message, stack, first_version, last_version, platform, user_agent, screen, request_id, count, first_seen, last_seen, status)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, ?8, ?9, 1, ?10, ?10, 'pending')
+           ON CONFLICT (fingerprint) DO UPDATE SET
+             count = client_errors.count + 1,
+             last_seen = excluded.last_seen,
+             last_version = excluded.last_version,
+             request_id = excluded.request_id`,
+        )
+          .bind(fp, kind, message, stack, appVersion, platform, ua, screen, requestId, nowMs)
+          .run();
+
+        return jsonResponse({ ok: true, fingerprint: fp, requestId }, 202, cors);
+      }
+
+      return jsonResponse({ error: 'not_found', requestId }, 404, cors);
+    } catch (err) {
+      logEvent('error', 'internal_error', requestId, {
+        path: pathname,
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return jsonResponse({ error: 'internal_error', requestId }, 500, cors);
+    }
+  },
+};

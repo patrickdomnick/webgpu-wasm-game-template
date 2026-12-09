@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <title>Prism Pulse — WebGPU Raytraced Starter</title>
+    <meta name="theme-color" content="#141c30" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Prism Pulse" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+  </head>
+  <body>
+    <main id="app-shell">
+      <canvas id="game-canvas" aria-label="Prism Pulse raytraced game board"></canvas>
+      <div id="fx-layer" aria-hidden="true"></div>
+
+      <!-- Hidden iOS Safari 26+ native Taptic Engine switch -->
+      <input type="checkbox" switch id="ios-haptic-switch" class="sr-only-switch" tabindex="-1" aria-hidden="true" />
+      <label id="ios-haptic-label" for="ios-haptic-switch" class="sr-only-switch" aria-hidden="true"></label>
+
+      <!-- In-App Atomic PWA Update Pill -->
+      <div id="update-banner" class="update-banner" hidden>
+        <div>
+          <strong id="update-title">Update Ready</strong>
+          <span id="update-sub">Tap to activate new build</span>
+        </div>
+        <button id="btn-apply-update" type="button" class="btn-accent">Update</button>
+      </div>
+
+      <!-- Top Safe-Area HUD -->
+      <header id="hud-bar" class="hud-bar" hidden>
+        <button id="btn-hud-menu" type="button" class="pill-btn">Menu</button>
+        <div class="hud-center">
+          <span id="hud-mode" class="hud-pill">Level 1</span>
+          <span id="hud-moves" class="hud-pill">Moves 0/2</span>
+          <span id="hud-lit" class="hud-pill">0/9 Lit</span>
+        </div>
+        <div class="hud-score-wrap">
+          <span id="hud-score" class="hud-score">0</span>
+          <span id="hud-streak" class="hud-streak" hidden>×2</span>
+        </div>
+      </header>
+
+      <!-- Bottom Safe-Area Action Bar -->
+      <footer id="hud-actions" class="hud-actions" hidden>
+        <button id="btn-hud-undo" type="button" class="pill-btn">Undo</button>
+        <button id="btn-hud-hint" type="button" class="pill-btn">Hint</button>
+        <button id="btn-hud-ranks" type="button" class="pill-btn">Ranks</button>
+      </footer>
+
+      <!-- Start Menu Sheet -->
+      <section id="sheet-menu" class="sheet-backdrop">
+        <div class="sheet-card">
+          <p class="eyebrow">WEBGPU RAYTRACED STARTER</p>
+          <h1>Prism Pulse</h1>
+          <p class="sheet-muted">Align every crystal prism to ignite the board.</p>
+
+          <div class="menu-stack">
+            <button id="btn-play-campaign" type="button" class="menu-card-btn primary">
+              <strong>Starter Campaign</strong>
+              <span id="menu-campaign-sub">Level 1 of 5 · 3×3</span>
+            </button>
+            <button id="btn-play-daily" type="button" class="menu-card-btn">
+              <strong>Daily Resonance</strong>
+              <span id="menu-daily-sub">Today</span>
+            </button>
+            <button id="btn-play-random" type="button" class="menu-card-btn">
+              <strong>Endless Random</strong>
+              <span>Guaranteed solvable 4×4 boards</span>
+            </button>
+          </div>
+
+          <div id="menu-install-card" class="install-card" hidden>
+            <p id="menu-install-hint" class="sheet-muted"></p>
+            <button id="btn-install-pwa" type="button" class="pill-btn" hidden>Install PWA</button>
+          </div>
+
+          <div class="menu-footer">
+            <button id="btn-open-settings" type="button" class="pill-btn">Settings</button>
+            <button id="btn-open-profile" type="button" class="pill-btn">Profile</button>
+            <button id="btn-open-ranks" type="button" class="pill-btn">Ranks</button>
+            <button id="btn-open-feedback" type="button" class="pill-btn">Feedback</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Complete Sheet -->
+      <section id="sheet-complete" class="sheet-backdrop" hidden>
+        <div class="sheet-card compact">
+          <div id="complete-stars" class="complete-stars">★★★</div>
+          <h2>Resonance Complete</h2>
+          <p id="complete-score" class="complete-score">0 pts</p>
+          <p id="complete-stats" class="sheet-muted"></p>
+          <div class="sheet-actions">
+            <button id="btn-next-level" type="button" class="btn-accent">Next Level</button>
+            <button id="btn-replay-level" type="button" class="pill-btn">Replay</button>
+            <button id="btn-complete-menu" type="button" class="pill-btn">Menu</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Settings Sheet -->
+      <section id="sheet-settings" class="sheet-backdrop" hidden>
+        <div class="sheet-card">
+          <div class="sheet-header">
+            <h2>Settings</h2>
+            <button id="btn-close-settings" type="button" class="pill-btn">Close</button>
+          </div>
+          <div class="settings-list">
+            <div class="setting-row">
+              <span>Visual Theme</span>
+              <button id="btn-toggle-theme" type="button" class="pill-btn"><span id="val-theme">Jewel Atelier</span></button>
+            </div>
+            <div class="setting-row">
+              <span>Soundscape</span>
+              <button id="btn-toggle-audio" type="button" class="pill-btn"><span id="val-audio">On</span></button>
+            </div>
+            <div class="setting-row">
+              <span>Haptics</span>
+              <button id="btn-toggle-haptics" type="button" class="pill-btn"><span id="val-haptics">On</span></button>
+            </div>
+            <div class="setting-row">
+              <span>Battery Saver (DPR cap)</span>
+              <button id="btn-toggle-battery" type="button" class="pill-btn"><span id="val-battery">Off</span></button>
+            </div>
+            <div class="setting-row">
+              <span>24h Solar Clock Sync</span>
+              <button id="btn-toggle-solar-auto" type="button" class="pill-btn"><span id="val-solar-auto">On</span></button>
+            </div>
+            <label class="setting-slider">
+              <span id="label-solar-hour">Solar Hour (14:00)</span>
+              <input id="input-solar-hour" type="range" min="0" max="23" step="1" value="14" />
+            </label>
+            <label class="setting-row">
+              <span>Language</span>
+              <select id="select-language" class="pill-select">
+                <option value="auto">Auto</option>
+                <option value="en">English</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <!-- Profile / Cross-Device Sync Sheet -->
+      <section id="sheet-profile" class="sheet-backdrop" hidden>
+        <div class="sheet-card">
+          <div class="sheet-header">
+            <h2>Player &amp; Sync</h2>
+            <button id="btn-close-profile" type="button" class="pill-btn">Close</button>
+          </div>
+          <label class="field-label">
+            <span>Display Name</span>
+            <input id="input-display-name" type="text" maxlength="24" class="text-input" />
+          </label>
+          <div id="avatar-swatches" class="swatch-row"></div>
+          <button id="btn-save-profile" type="button" class="btn-accent full-width">Save</button>
+          <hr class="divider" />
+          <p class="sheet-muted">Generate a single-use code to link another device, or redeem one below.</p>
+          <div class="sync-row">
+            <button id="btn-gen-sync" type="button" class="pill-btn">Generate Sync Code</button>
+            <code id="sync-code-display" class="sync-code"></code>
+          </div>
+          <div class="sync-row">
+            <input id="input-sync-code" type="text" placeholder="PP-XXXX-XX" maxlength="12" class="text-input" />
+            <button id="btn-redeem-sync" type="button" class="pill-btn">Link Device</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Leaderboard Sheet -->
+      <section id="sheet-leaderboard" class="sheet-backdrop" hidden>
+        <div class="sheet-card">
+          <div class="sheet-header">
+            <h2>Leaderboard</h2>
+            <button id="btn-close-leaderboard" type="button" class="pill-btn">Close</button>
+          </div>
+          <div id="leaderboard-rows" class="leaderboard-rows"></div>
+        </div>
+      </section>
+
+      <!-- Feedback Sheet -->
+      <section id="sheet-feedback" class="sheet-backdrop" hidden>
+        <div class="sheet-card">
+          <div class="sheet-header">
+            <h2>Feedback &amp; Bugs</h2>
+            <button id="btn-close-feedback" type="button" class="pill-btn">Close</button>
+          </div>
+          <select id="select-feedback-cat" class="pill-select full-width">
+            <option value="bug">Bug</option>
+            <option value="idea">Idea</option>
+            <option value="feedback">Feedback</option>
+          </select>
+          <textarea id="input-feedback-msg" rows="4" maxlength="1000" class="text-area" placeholder="Tell us what worked or what broke…"></textarea>
+          <button id="btn-send-feedback" type="button" class="btn-accent full-width">Send</button>
+          <p id="feedback-status" class="sheet-muted"></p>
+        </div>
+      </section>
+    </main>
+
+    <section id="unsupported-overlay" class="sheet-backdrop" hidden>
+      <div class="sheet-card compact">
+        <h2>WebGPU Required</h2>
+        <p class="sheet-muted">
+          This raytraced app requires a WebGPU-capable browser (iOS/macOS Safari 26+, Chrome, or Edge).
+        </p>
+      </div>
+    </section>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

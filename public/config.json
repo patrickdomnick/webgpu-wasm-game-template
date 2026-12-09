@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "description": "Live tuning and backend routing — edit without rebuilding WASM (cached offline).",
+  "leaderboard": {
+    "mode": "mock",
+    "apiBaseUrl": "",
+    "requestTimeoutMs": 6000
+  }
+}

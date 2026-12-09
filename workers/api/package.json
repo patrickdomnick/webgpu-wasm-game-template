@@ -1,0 +1,24 @@
+{
+  "name": "prism-pulse-api-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "rollback": "wrangler rollback",
+    "tail": "wrangler tail",
+    "typecheck": "tsc --noEmit",
+    "db:local:migrate": "wrangler d1 migrations apply prism-pulse-db --local",
+    "db:local:bounds": "wrangler d1 execute prism-pulse-db --local --file=seed-bounds.sql",
+    "db:local:init": "pnpm run db:local:migrate && pnpm run db:local:bounds",
+    "db:remote:migrate": "wrangler d1 migrations apply prism-pulse-db --remote",
+    "db:remote:bounds": "wrangler d1 execute prism-pulse-db --remote --file=seed-bounds.sql",
+    "db:remote:init": "pnpm run db:remote:migrate && pnpm run db:remote:bounds"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260301.0",
+    "typescript": "7.0.2",
+    "wrangler": "^4.169.1"
+  }
+}

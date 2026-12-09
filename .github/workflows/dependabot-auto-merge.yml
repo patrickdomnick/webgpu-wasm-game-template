@@ -1,0 +1,53 @@
+name: Dependabot Auto-Merge
+
+on:
+  workflow_run:
+    workflows: ['CI (Pull Request Gate)']
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge:
+    name: Auto-Merge Verified Dependabot PR
+    runs-on: ubuntu-latest
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]'
+    steps:
+      - name: Checkout trusted default branch for classifier script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: scripts/classify-dependabot-pr.mjs
+
+      - name: Evaluate & squash-merge verified Dependabot PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          node -e '
+          import { execFileSync } from "node:child_process";
+          import { classifyDependabotPr } from "./scripts/classify-dependabot-pr.mjs";
+
+          const repo = process.env.REPO;
+          const headSha = process.env.HEAD_SHA;
+          const baseBranch = process.env.BASE_BRANCH;
+
+          const prs = JSON.parse(execFileSync("gh", ["api", `repos/${repo}/pulls?state=open&base=${encodeURIComponent(baseBranch)}&per_page=30`], { encoding: "utf8" }));
+          const pr = prs.find((p) => p.user?.login === "dependabot[bot]" && p.head?.sha === headSha && !p.draft);
+          if (!pr) process.exit(0);
+
+          const decision = classifyDependabotPr({ title: pr.title, body: pr.body ?? "", labels: pr.labels ?? [] });
+          if (decision.allowAutoMerge) {
+            execFileSync("gh", ["pr", "merge", String(pr.number), "--repo", repo, "--squash", "--delete-branch", "--match-head-commit", headSha], { stdio: "inherit" });
+          } else {
+            const msg = `Held from auto-merge for review (${decision.reason}): ${decision.majorBumps.join(", ")}`;
+            execFileSync("gh", ["pr", "comment", String(pr.number), "--repo", repo, "--body", msg], { stdio: "inherit" });
+          }
+          ' --input-type=module

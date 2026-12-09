@@ -1,0 +1,31 @@
+{
+  "name": "prism-pulse",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.23.0",
+  "scripts": {
+    "dev": "pnpm build:wasm && vite --host --port 5173 --strictPort",
+    "check:contracts": "node scripts/check-contracts.mjs",
+    "build:wasm": "bash scripts/build-wasm.sh",
+    "typecheck": "tsc --noEmit",
+    "build": "pnpm build:wasm && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
+    "test:go": "cd sim && go test ./...",
+    "test:unit": "node --test --test-reporter=dot tests/unit/*.test.mjs",
+    "test:e2e": "playwright test -c tests/e2e/playwright.config.ts",
+    "api:dev": "pnpm --dir workers/api run db:local:init && pnpm --dir workers/api run dev",
+    "api:deploy": "pnpm --dir workers/api run db:remote:init && pnpm --dir workers/api run deploy",
+    "api:tail": "pnpm --dir workers/api run tail",
+    "api:inspect": "node scripts/inspect-backend.mjs",
+    "verify:fast": "pnpm check:contracts && pnpm test:go && pnpm test:unit && pnpm --dir workers/api run typecheck && pnpm build:wasm && pnpm typecheck && vite build",
+    "verify": "pnpm verify:fast && pnpm test:e2e"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^26.6.11",
+    "@webgpu/types": "^0.1.64",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  }
+}
