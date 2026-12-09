@@ -101,7 +101,13 @@ async function boot(): Promise<void> {
     getScreen: () => sheets?.getActiveSheet() ?? 'boot',
   });
 
-  const backend = createBackendClient(config);
+  const pwaUpdater = setupPwaUpdateManager(() => {
+    byId('update-banner').hidden = false;
+  });
+  const backend = createBackendClient(config, {
+    appVersion,
+    onUpgradeRequired: () => void pwaUpdater.checkForUpdate(true),
+  });
   let needsRender = true;
   let frameInFlight = false;
   let rafId = 0;
@@ -122,9 +128,6 @@ async function boot(): Promise<void> {
 
   gpu.setOnDeviceRecovered(() => markDirty());
 
-  const pwaUpdater = setupPwaUpdateManager(() => {
-    byId('update-banner').hidden = false;
-  });
   const installCtrl = setupInstallPrompt(() => sheets.renderMenuSheet());
 
   const getBoardKey = (snap: SimSnapshot): string => {
@@ -142,7 +145,12 @@ async function boot(): Promise<void> {
           : t('hud.level', { n: snap.levelIndex + 1 });
     byId('hud-moves').textContent = t('hud.moves', { moves: snap.moves, par: snap.parMoves });
     byId('hud-lit').textContent = t('hud.lit', { lit: snap.litCount, total: snap.totalCells });
-    displayedScore = updateRollingScore(byId('hud-score'), displayedScore, snap.score);
+    if (snap.isSettled) {
+      displayedScore = snap.score;
+      byId('hud-score').textContent = String(snap.score);
+    } else {
+      displayedScore = updateRollingScore(byId('hud-score'), displayedScore, snap.score);
+    }
     const streakEl = byId('hud-streak');
     streakEl.textContent = snap.streak > 1 ? t('hud.streak', { streak: snap.streak }) : '';
     streakEl.hidden = snap.streak <= 1;
@@ -319,6 +327,9 @@ async function boot(): Promise<void> {
   window.addEventListener('online', () => {
     backend.resetCircuit();
     void backend.flushOutbox(store);
+    void backend.syncProgress(store).then((ok) => {
+      if (ok && sheets.getActiveSheet() === 'menu') sheets.renderMenuSheet();
+    });
   });
   document.addEventListener('visibilitychange', () => {
     const hidden = document.visibilityState === 'hidden';
@@ -327,6 +338,7 @@ async function boot(): Promise<void> {
       gpu.resize(store.settings.batterySaver ? 1.25 : 2.0);
       if (store.settings.solarAuto) applySolarAndTheme();
       void backend.flushOutbox(store);
+      void backend.syncProgress(store);
       void pwaUpdater.checkForUpdate(false);
       markDirty();
     }
@@ -437,6 +449,9 @@ async function boot(): Promise<void> {
       if (sheets.getActiveSheet() === 'menu') sheets.renderMenuSheet();
     });
     void backend.flushOutbox(store);
+    void backend.syncProgress(store).then((ok) => {
+      if (ok && sheets.getActiveSheet() === 'menu') sheets.renderMenuSheet();
+    });
   }
 }
 

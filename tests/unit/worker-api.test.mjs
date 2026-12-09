@@ -52,6 +52,7 @@ async function callWorker(d1, pathname, opts = {}) {
     headers: {
       Origin: opts.origin ?? 'http://localhost:5173',
       'X-Request-Id': opts.requestId ?? 'test-req-123456',
+      ...(opts.appVersion ? { 'X-App-Version': opts.appVersion } : {}),
       ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
       ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
     },
@@ -61,6 +62,7 @@ async function callWorker(d1, pathname, opts = {}) {
     DB: d1,
     ALLOWED_ORIGINS: 'http://localhost:5173',
     APP_VERSION: '0.1.0',
+    ...(opts.minAppVersion ? { MIN_APP_VERSION: opts.minAppVersion } : {}),
   });
   const data = await res.json();
   return { res, data };
@@ -188,4 +190,41 @@ test('Worker health, time, X-Request-Id correlation, auth, sync code, scores, fe
   });
   assert.equal(evilOrigin.res.status, 403);
   assert.equal(evilOrigin.data.error, 'origin_not_allowed');
+
+  // Bi-directional CRDT merge via /api/me/sync across linked device token
+  const syncMerge = await callWorker(d1, '/api/me/sync', {
+    method: 'POST',
+    token: redeem.data.token,
+    body: {
+      scores: [
+        { boardKey: 'curated:0', score: 1200, stars: 2, maxStreak: 1, cleanPct: 80 }, // lower -> keep 1850
+        { boardKey: 'curated:1', score: 2100, stars: 3, maxStreak: 3, cleanPct: 100 }, // new -> add
+      ],
+    },
+  });
+  assert.equal(syncMerge.res.status, 200);
+  const scoreMap = new Map(syncMerge.data.scores.map((s) => [s.boardKey, s.score]));
+  assert.equal(scoreMap.get('curated:0'), 1850);
+  assert.equal(scoreMap.get('curated:1'), 2100);
+
+  // 426 Upgrade Required when MIN_APP_VERSION exceeds client X-App-Version
+  const stale = await callWorker(d1, '/api/scores', {
+    method: 'POST',
+    token: reg.data.token,
+    appVersion: '0.1.0',
+    minAppVersion: '0.2.0',
+    body: { boardKey: 'curated:2', score: 1500, stars: 3, maxStreak: 2, cleanPct: 100 },
+  });
+  assert.equal(stale.res.status, 426);
+  assert.equal(stale.data.error, 'upgrade_required');
+
+  db.prepare('UPDATE users SET last_submit_ms = 0 WHERE user_id = ?').run(reg.data.userId);
+  const fresh = await callWorker(d1, '/api/scores', {
+    method: 'POST',
+    token: reg.data.token,
+    appVersion: '0.2.0',
+    minAppVersion: '0.2.0',
+    body: { boardKey: 'curated:2', score: 1500, stars: 3, maxStreak: 2, cleanPct: 100 },
+  });
+  assert.equal(fresh.res.status, 200);
 });

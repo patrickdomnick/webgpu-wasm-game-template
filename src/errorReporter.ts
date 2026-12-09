@@ -28,6 +28,7 @@ let enabled = false;
 let configured = false;
 let sentCount = 0;
 let getScreen: () => string = () => 'boot';
+let fetchImpl: typeof fetch | null = typeof fetch === 'function' ? fetch.bind(globalThis) : null;
 const seen = new Set<string>();
 const queued: ClientErrorPayload[] = [];
 
@@ -71,9 +72,9 @@ function describeError(value: unknown): { message: string; stack: string } {
 }
 
 function send(payload: ClientErrorPayload): void {
-  if (typeof fetch !== 'function' || !apiBaseUrl) return;
+  if (!fetchImpl || !apiBaseUrl) return;
   try {
-    void fetch(`${apiBaseUrl}/api/client-error`, {
+    void fetchImpl(`${apiBaseUrl}/api/client-error`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -92,10 +93,13 @@ export function initErrorReporter(opts: {
   appVersion: string;
   enabled: boolean;
   getScreen: () => string;
+  fetchFn?: typeof fetch;
+  forceEnable?: boolean;
 }): void {
   apiBaseUrl = opts.apiBaseUrl.trim().replace(/\/$/, '');
   appVersion = opts.appVersion;
-  enabled = opts.enabled && Boolean(apiBaseUrl) && isReportingEnvironment();
+  if (opts.fetchFn) fetchImpl = opts.fetchFn;
+  enabled = opts.enabled && Boolean(apiBaseUrl) && (Boolean(opts.forceEnable) || isReportingEnvironment());
   getScreen = opts.getScreen;
   configured = true;
 
@@ -110,6 +114,18 @@ export function initErrorReporter(opts: {
       send(next);
     }
   }
+  queued.length = 0;
+}
+
+export function resetErrorReporterForTests(): void {
+  apiBaseUrl = '';
+  appVersion = '';
+  enabled = false;
+  configured = false;
+  sentCount = 0;
+  getScreen = () => 'boot';
+  fetchImpl = typeof fetch === 'function' ? fetch.bind(globalThis) : null;
+  seen.clear();
   queued.length = 0;
 }
 

@@ -2,6 +2,7 @@ export interface Env {
   DB: D1Database;
   ALLOWED_ORIGINS?: string;
   APP_VERSION?: string;
+  MIN_APP_VERSION?: string;
 }
 
 const BOARD_KEY_RE = /^(?:curated:[0-4]|daily:20[2-9][0-9](?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01]))$/;
@@ -58,7 +59,7 @@ function checkCors(
   const isAllowedOrigin = !origin || allowedList.includes(origin);
   const headers: Record<string, string> = {
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Request-Id',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Request-Id, X-App-Version',
     'Access-Control-Expose-Headers': 'X-Request-Id',
     'Vary': 'Origin',
     'X-Request-Id': requestId,
@@ -162,6 +163,77 @@ async function authenticateRequest(
     avatarColor: row.avatar_color,
     lastSubmitMs: row.last_submit_ms,
   };
+}
+
+function parseSemver(v: string): [number, number, number] | null {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(v.trim());
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+function isVersionBelow(current: string, min: string): boolean {
+  const minVer = parseSemver(min);
+  if (!minVer) return false;
+  const curVer = parseSemver(current);
+  if (!curVer) return true;
+  for (let i = 0; i < 3; i++) {
+    if (curVer[i] !== minVer[i]) return curVer[i] < minVer[i];
+  }
+  return false;
+}
+
+async function validateAndUpsertScore(
+  env: Env,
+  userId: string,
+  nowMs: number,
+  requestId: string,
+  raw: Record<string, unknown>,
+): Promise<{ ok: true; boardKey: string; score: number } | { ok: false; status: number; error: string }> {
+  const boardKey = typeof raw.boardKey === 'string' ? raw.boardKey.trim() : '';
+  if (!BOARD_KEY_RE.test(boardKey)) return { ok: false, status: 400, error: 'invalid_board_key' };
+
+  const score = Math.trunc(Number(raw.score));
+  const stars = Math.trunc(Number(raw.stars));
+  const maxStreak = Math.trunc(Number(raw.maxStreak ?? 0));
+  const cleanPct = Math.trunc(Number(raw.cleanPct ?? 100));
+  if (!Number.isFinite(score) || score < 0 || stars < 1 || stars > 3 || maxStreak < 0 || maxStreak > 64 || cleanPct < 0 || cleanPct > 100) {
+    return { ok: false, status: 400, error: 'invalid_score_fields' };
+  }
+
+  let maxAllowed = DAILY_MAX_SCORE_CEILING;
+  if (boardKey.startsWith('curated:')) {
+    const boundMax = await getCuratedMaxScore(env.DB, boardKey, nowMs);
+    if (boundMax === null) return { ok: false, status: 404, error: 'unknown_board' };
+    maxAllowed = boundMax;
+  } else if (boardKey.startsWith('daily:')) {
+    const dateStr = boardKey.slice('daily:'.length);
+    if (dateStr > formatUtcDateKey(nowMs + 86_400_000)) {
+      return { ok: false, status: 400, error: 'board_not_open_yet' };
+    }
+  }
+
+  if (score > maxAllowed) {
+    logEvent('warn', 'score_rejected', requestId, { userId, boardKey, score, maxAllowed });
+    return { ok: false, status: 400, error: 'score_exceeds_bound' };
+  }
+
+  await env.DB.prepare(
+    `INSERT INTO scores (board_key, user_id, score, stars, max_streak, clean_pct, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+     ON CONFLICT (board_key, user_id) DO UPDATE SET
+       score = MAX(scores.score, excluded.score),
+       stars = MAX(scores.stars, excluded.stars),
+       max_streak = MAX(scores.max_streak, excluded.max_streak),
+       clean_pct = MAX(scores.clean_pct, excluded.clean_pct),
+       updated_at = CASE WHEN excluded.score > scores.score THEN excluded.updated_at ELSE scores.updated_at END
+     WHERE excluded.score > scores.score
+        OR excluded.stars > scores.stars
+        OR excluded.max_streak > scores.max_streak
+        OR excluded.clean_pct > scores.clean_pct`,
+  )
+    .bind(boardKey, userId, score, stars, maxStreak, cleanPct, nowMs)
+    .run();
+
+  return { ok: true, boardKey, score };
 }
 
 function formatUtcDateKey(nowMs: number): string {
@@ -325,6 +397,9 @@ export default {
       }
 
       if (request.method === 'POST' && pathname === '/api/scores') {
+        if (env.MIN_APP_VERSION && isVersionBelow(request.headers.get('X-App-Version') ?? '', env.MIN_APP_VERSION)) {
+          return jsonResponse({ error: 'upgrade_required', minVersion: env.MIN_APP_VERSION, requestId }, 426, cors);
+        }
         const user = await authenticateRequest(request, env, nowMs);
         if (!user) return jsonResponse({ error: 'unauthorized', requestId }, 401, cors);
         if (nowMs - user.lastSubmitMs < SUBMIT_COOLDOWN_MS) {
@@ -335,62 +410,57 @@ export default {
         const body = await readJsonBody(request);
         if (!body) return jsonResponse({ error: 'invalid_json', requestId }, 400, cors);
 
-        const boardKey = typeof body.boardKey === 'string' ? body.boardKey.trim() : '';
-        if (!BOARD_KEY_RE.test(boardKey)) {
-          return jsonResponse({ error: 'invalid_board_key', requestId }, 400, cors);
-        }
-
-        const score = Math.trunc(Number(body.score));
-        const stars = Math.trunc(Number(body.stars));
-        const maxStreak = Math.trunc(Number(body.maxStreak ?? 0));
-        const cleanPct = Math.trunc(Number(body.cleanPct ?? 100));
-
-        if (!Number.isFinite(score) || score < 0 || stars < 1 || stars > 3 || maxStreak < 0 || maxStreak > 64 || cleanPct < 0 || cleanPct > 100) {
-          return jsonResponse({ error: 'invalid_score_fields', requestId }, 400, cors);
-        }
-
-        let maxAllowed = DAILY_MAX_SCORE_CEILING;
-        if (boardKey.startsWith('curated:')) {
-          const boundMax = await getCuratedMaxScore(env.DB, boardKey, nowMs);
-          if (boundMax === null) {
-            return jsonResponse({ error: 'unknown_board', requestId }, 404, cors);
-          }
-          maxAllowed = boundMax;
-        } else if (boardKey.startsWith('daily:')) {
-          const dateStr = boardKey.slice('daily:'.length);
-          const maxOpenDate = formatUtcDateKey(nowMs + 86_400_000);
-          if (dateStr > maxOpenDate) {
-            return jsonResponse({ error: 'board_not_open_yet', requestId }, 400, cors);
-          }
-        }
-
-        if (score > maxAllowed) {
-          logEvent('warn', 'score_rejected', requestId, { userId: user.userId, boardKey, score, maxAllowed });
-          return jsonResponse({ error: 'score_exceeds_bound', requestId }, 400, cors);
-        }
+        const outcome = await validateAndUpsertScore(env, user.userId, nowMs, requestId, body);
+        if (!outcome.ok) return jsonResponse({ error: outcome.error, requestId }, outcome.status, cors);
 
         await env.DB.prepare('UPDATE users SET last_submit_ms = ?1, updated_at = ?1 WHERE user_id = ?2')
           .bind(nowMs, user.userId)
           .run();
 
-        await env.DB.prepare(
-          `INSERT INTO scores (board_key, user_id, score, stars, max_streak, clean_pct, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-           ON CONFLICT (board_key, user_id) DO UPDATE SET
-             score = MAX(scores.score, excluded.score),
-             stars = MAX(scores.stars, excluded.stars),
-             max_streak = MAX(scores.max_streak, excluded.max_streak),
-             clean_pct = MAX(scores.clean_pct, excluded.clean_pct),
-             updated_at = CASE WHEN excluded.score > scores.score THEN excluded.updated_at ELSE scores.updated_at END
-           WHERE excluded.score > scores.score
-              OR excluded.stars > scores.stars
-              OR excluded.max_streak > scores.max_streak
-              OR excluded.clean_pct > scores.clean_pct`,
-        )
-          .bind(boardKey, user.userId, score, stars, maxStreak, cleanPct, nowMs)
-          .run();
+        return jsonResponse({ ok: true, boardKey: outcome.boardKey, score: outcome.score, requestId }, 200, cors);
+      }
 
-        return jsonResponse({ ok: true, boardKey, score, requestId }, 200, cors);
+      if (request.method === 'POST' && pathname === '/api/me/sync') {
+        if (env.MIN_APP_VERSION && isVersionBelow(request.headers.get('X-App-Version') ?? '', env.MIN_APP_VERSION)) {
+          return jsonResponse({ error: 'upgrade_required', minVersion: env.MIN_APP_VERSION, requestId }, 426, cors);
+        }
+        const user = await authenticateRequest(request, env, nowMs);
+        if (!user) return jsonResponse({ error: 'unauthorized', requestId }, 401, cors);
+
+        const body = (await readJsonBody(request)) ?? {};
+        const incoming = Array.isArray(body.scores) ? body.scores.slice(0, 100) : [];
+        for (const item of incoming) {
+          if (item && typeof item === 'object' && !Array.isArray(item)) {
+            await validateAndUpsertScore(env, user.userId, nowMs, requestId, item as Record<string, unknown>);
+          }
+        }
+
+        const merged = await env.DB.prepare(
+          `SELECT board_key, score, stars, max_streak, clean_pct
+           FROM scores
+           WHERE user_id = ?1
+           ORDER BY updated_at DESC
+           LIMIT 200`,
+        )
+          .bind(user.userId)
+          .all<{ board_key: string; score: number; stars: number; max_streak: number; clean_pct: number }>();
+
+        return jsonResponse(
+          {
+            ok: true,
+            profile: { displayName: user.displayName, avatarColor: user.avatarColor },
+            scores: (merged.results ?? []).map((r) => ({
+              boardKey: r.board_key,
+              score: r.score,
+              stars: r.stars,
+              maxStreak: r.max_streak,
+              cleanPct: r.clean_pct,
+            })),
+            requestId,
+          },
+          200,
+          cors,
+        );
       }
 
       if (request.method === 'GET' && pathname === '/api/leaderboard') {

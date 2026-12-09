@@ -61,7 +61,8 @@ fn intersectPlaneY(ro: vec3<f32>, rd: vec3<f32>, planeY: f32) -> f32 {
 }
 
 fn intersectBox(ro: vec3<f32>, rd: vec3<f32>, center: vec3<f32>, halfExt: vec3<f32>) -> vec2<f32> {
-  let m = 1.0 / rd;
+  let safeRd = select(rd, vec3<f32>(1e-6), abs(rd) < vec3<f32>(1e-6));
+  let m = 1.0 / safeRd;
   let n = m * (ro - center);
   let k = abs(m) * halfExt;
   let t1 = -n - k;

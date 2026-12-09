@@ -116,12 +116,17 @@ export function saveStore(store: AppStore, storage?: Pick<Storage, 'setItem'>): 
   }
 }
 
+function mergeMoves(prevMoves: number | undefined, nextMoves: number): number {
+  if (nextMoves <= 0) return prevMoves ?? 0;
+  return prevMoves && prevMoves > 0 ? Math.min(prevMoves, nextMoves) : nextMoves;
+}
+
 export function recordCampaignResult(store: AppStore, levelIdx: number, score: number, stars: number, moves: number): void {
   const prev = store.campaignCompleted[levelIdx];
   store.campaignCompleted[levelIdx] = {
     bestScore: Math.max(prev?.bestScore ?? 0, score),
     bestStars: Math.max(prev?.bestStars ?? 0, stars),
-    bestMoves: prev ? Math.min(prev.bestMoves, moves) : moves,
+    bestMoves: mergeMoves(prev?.bestMoves, moves),
   };
 }
 
@@ -130,7 +135,7 @@ export function recordDailyResult(store: AppStore, dateKey: string, score: numbe
   store.dailyCompleted[dateKey] = {
     bestScore: Math.max(prev?.bestScore ?? 0, score),
     bestStars: Math.max(prev?.bestStars ?? 0, stars),
-    bestMoves: prev ? Math.min(prev.bestMoves, moves) : moves,
+    bestMoves: mergeMoves(prev?.bestMoves, moves),
   };
 }
 

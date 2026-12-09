@@ -1,6 +1,12 @@
 import type { LiveConfig } from './config';
-import { generateRequestId } from './errorReporter';
-import { type AppStore, enqueueOutboxScore, saveStore } from './store';
+import { generateRequestId } from './errorReporter.ts';
+import {
+  type AppStore,
+  enqueueOutboxScore,
+  recordCampaignResult,
+  recordDailyResult,
+  saveStore,
+} from './store.ts';
 
 export interface LeaderboardEntry {
   rank: number;
@@ -28,11 +34,18 @@ export interface BackendClient {
   updateProfile(store: AppStore, displayName: string, avatarColor: string): Promise<boolean>;
   createSyncCode(store: AppStore): Promise<{ code: string; expiresAt: number } | null>;
   redeemSyncCode(store: AppStore, code: string): Promise<boolean>;
+  syncProgress(store: AppStore): Promise<boolean>;
   submitScore(store: AppStore, input: SubmitScoreInput): Promise<void>;
   flushOutbox(store: AppStore): Promise<number>;
   fetchLeaderboard(store: AppStore, boardKey: string): Promise<LeaderboardEntry[]>;
   submitFeedback(store: AppStore, category: 'bug' | 'idea' | 'feedback', message: string, diagnostics: Record<string, unknown>): Promise<boolean>;
   resetCircuit(): void;
+}
+
+export interface BackendClientOptions {
+  appVersion?: string;
+  onUpgradeRequired?: () => void;
+  fetchFn?: typeof fetch;
 }
 
 function getPlatformTag(): string {
@@ -43,10 +56,11 @@ function getPlatformTag(): string {
   return 'desktop-pwa';
 }
 
-export function createBackendClient(config: LiveConfig): BackendClient {
+export function createBackendClient(config: LiveConfig, clientOpts: BackendClientOptions = {}): BackendClient {
   const isCloud = config.leaderboard.mode === 'cloudflare' && Boolean(config.leaderboard.apiBaseUrl);
   const baseUrl = config.leaderboard.apiBaseUrl;
   const timeoutMs = config.leaderboard.requestTimeoutMs;
+  const fetchImpl = clientOpts.fetchFn ?? fetch;
   let consecutiveFailures = 0;
   let circuitOpenUntil = 0;
 
@@ -64,15 +78,19 @@ export function createBackendClient(config: LiveConfig): BackendClient {
       const headers: Record<string, string> = {
         'X-Request-Id': requestId,
       };
+      if (clientOpts.appVersion) headers['X-App-Version'] = clientOpts.appVersion;
       if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
       if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
 
-      const res = await fetch(`${baseUrl}${path}`, {
+      const res = await fetchImpl(`${baseUrl}${path}`, {
         method: opts.method ?? 'GET',
         headers,
         body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
         signal: ctrl.signal,
       });
+      if (res.status === 426) {
+        clientOpts.onUpgradeRequired?.();
+      }
       if (res.status >= 500) {
         consecutiveFailures++;
         if (consecutiveFailures >= 2) circuitOpenUntil = Date.now() + 30_000;
@@ -163,6 +181,54 @@ export function createBackendClient(config: LiveConfig): BackendClient {
       store.auth.token = res.data.token;
       store.auth.displayName = res.data.displayName;
       store.auth.avatarColor = res.data.avatarColor;
+      saveStore(store);
+      await this.syncProgress(store);
+      return true;
+    },
+
+    async syncProgress(store: AppStore): Promise<boolean> {
+      if (!isCloud || !store.auth.token) return false;
+      const localScores: SubmitScoreInput[] = [];
+      for (const [lvl, prog] of Object.entries(store.campaignCompleted)) {
+        localScores.push({
+          boardKey: `curated:${lvl}`,
+          score: prog.bestScore,
+          stars: prog.bestStars,
+          maxStreak: 0,
+          cleanPct: 100,
+        });
+      }
+      for (const [dateKey, prog] of Object.entries(store.dailyCompleted)) {
+        localScores.push({
+          boardKey: `daily:${dateKey}`,
+          score: prog.bestScore,
+          stars: prog.bestStars,
+          maxStreak: 0,
+          cleanPct: 100,
+        });
+      }
+
+      const res = await apiFetch<{
+        profile?: { displayName?: string; avatarColor?: string };
+        scores?: SubmitScoreInput[];
+      }>('/api/me/sync', {
+        method: 'POST',
+        token: store.auth.token,
+        body: { scores: localScores },
+      });
+      if (!res.ok || !res.data) return false;
+
+      if (res.data.profile?.displayName) store.auth.displayName = res.data.profile.displayName;
+      if (res.data.profile?.avatarColor) store.auth.avatarColor = res.data.profile.avatarColor;
+      for (const s of res.data.scores ?? []) {
+        if (s.boardKey.startsWith('curated:')) {
+          const idx = Number.parseInt(s.boardKey.slice('curated:'.length), 10);
+          if (Number.isFinite(idx)) recordCampaignResult(store, idx, s.score, s.stars, 0);
+        } else if (s.boardKey.startsWith('daily:')) {
+          const dateKey = s.boardKey.slice('daily:'.length);
+          recordDailyResult(store, dateKey, s.score, s.stars, 0);
+        }
+      }
       saveStore(store);
       return true;
     },
