@@ -58,7 +58,11 @@ test('Mobile iPhone 16 portrait: PWA assets, real touch raycast, pixel audit, 0-
 
   // Start Campaign Level 1 via real UI tap
   await page.click('#btn-play-campaign');
-  await page.evaluate(() => window.__GAME_TEST__!.stepTicks(6));
+  // Pin midday: the lighting follows the real clock, and dawn is too dim for the pixel audit.
+  await page.evaluate(() => {
+    window.__GAME_TEST__!.setSolarHour(13);
+    return window.__GAME_TEST__!.stepTicks(6);
+  });
   const beforeTapPng = await page.screenshot({ path: testInfo.outputPath('gameplay-mobile.png') });
   const beforeMetrics = analyzePngPixels(beforeTapPng);
   expect(beforeMetrics.contrastP95P05).toBeGreaterThan(0.15);
@@ -147,7 +151,10 @@ test('Desktop viewport (1280x800): adaptive framing, Daily mode, real mouse clic
   await page.waitForFunction(() => Boolean(window.__GAME_TEST__), null, { timeout: 25_000 });
 
   await page.click('#btn-play-daily');
-  await page.evaluate(() => window.__GAME_TEST__!.stepTicks(6));
+  await page.evaluate(() => {
+    window.__GAME_TEST__!.setSolarHour(13);
+    return window.__GAME_TEST__!.stepTicks(6);
+  });
   const deskPng = await page.screenshot({ path: testInfo.outputPath('gameplay-desktop.png') });
   expect(analyzePngPixels(deskPng).contrastP95P05).toBeGreaterThan(0.15);
 
