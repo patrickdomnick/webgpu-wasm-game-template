@@ -17,8 +17,8 @@
     "db:remote:init": "pnpm run db:remote:migrate && pnpm run db:remote:bounds"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261201.1",
+    "@cloudflare/workers-types": "^5.20261214.1",
     "typescript": "7.0.2",
-    "wrangler": "^4.169.1"
+    "wrangler": "^4.173.1"
   }
 }
